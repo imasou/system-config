@@ -1,0 +1,10 @@
+# Editor artifacts
+*~
+*.swp
+.#*
+.DS_Store
+.vscode/
+.idea/
+
+# Internal notes
+handoff.md
