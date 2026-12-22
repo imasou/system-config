@@ -1,0 +1,122 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Builds the system, the home environment and the live ISO.  Nothing built
+# here is published: the ZFS module may not be distributed in binary form.
+name: Build
+
+on:
+  push:
+    branches: [main]
+    paths: ['**.scm', install.sh, '.github/**']
+  pull_request:
+    paths: ['**.scm', install.sh, '.github/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # Pull the channels once and hand the resulting Guix to the build jobs.
+  # Cached until a channel gets new commits.
+  channels:
+    runs-on: ubuntu-24.04
+    outputs:
+      key: ${{ steps.key.outputs.key }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - name: Find the latest channel commits
+        id: key
+        run: |
+          set -euo pipefail
+          urls=$(grep -oP '\(url "\K[^"]+' channels.scm)
+          branches=$(grep -oP '\(branch "\K[^"]+' channels.scm)
+          commits=$(paste <(echo "$urls") <(echo "$branches") |
+            while read -r url branch; do
+              git ls-remote --exit-code "$url" "refs/heads/$branch"
+            done)
+          echo "$commits"
+          hash=$(echo "$commits" | cat - channels.scm .github/setup-guix.sh | sha256sum | cut -c1-32)
+          echo "key=guix-$hash" >> "$GITHUB_OUTPUT"
+      - name: Look for a cached Guix
+        id: cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: guix-cache
+          key: ${{ steps.key.outputs.key }}
+      - name: Install Guix
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: .github/setup-guix.sh
+      - name: Pull the channels
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          guix pull -C channels.scm --disable-authentication -p "$PWD/pulled"
+          mkdir guix-cache
+          readlink -f pulled > guix-cache/profile
+          cp /etc/guix/signing-key.pub guix-cache/
+          guix describe -p "$PWD/pulled" -f channels > guix-cache/channels.scm
+          guix archive --export -r "$(cat guix-cache/profile)" > guix-cache/guix.nar
+          ls -lh guix-cache
+      - name: Show the channel commits
+        run: |
+          { echo '```scheme'; cat guix-cache/channels.scm; echo '```'; } |
+            tee -a "$GITHUB_STEP_SUMMARY"
+
+  build:
+    needs: channels
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: system
+            command: system build configuration.scm
+          - name: home
+            command: home build home.scm
+          - name: live ISO
+            command: system image -t iso9660 live.scm
+    name: ${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - name: Install Guix
+        run: .github/setup-guix.sh
+      - name: Restore the pulled Guix
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: guix-cache
+          key: ${{ needs.channels.outputs.key }}
+          fail-on-cache-miss: true
+      - name: Import the pulled Guix
+        run: |
+          set -euo pipefail
+          sudo guix archive --authorize < guix-cache/signing-key.pub
+          guix archive --import < guix-cache/guix.nar
+          sudo ln -sfn "$(cat guix-cache/profile)/bin/guix" /usr/local/bin/guix
+          rm -r guix-cache
+          guix describe
+      - name: Fill in example values
+        run: |
+          source ./install.sh
+          fill_config configuration.scm ABCD-1234 user guix-desktop Europe/Berlin
+      - name: Build
+        run: guix ${{ matrix.command }} --verbosity=1
+      - name: Show the last build logs
+        if: failure()
+        run: |
+          sudo find /var/log/guix/drvs -type f -printf '%T@ %p\n' | sort -n | tail -3 |
+            while read -r _ log; do
+              echo "::group::$log"
+              case $log in
+                *.gz) sudo zcat "$log" ;;
+                *.bz2) sudo bzcat "$log" ;;
+                *) sudo cat "$log" ;;
+              esac | tail -100
+              echo "::endgroup::"
+            done
+      - name: Disk usage
+        if: always()
+        run: df -h /
