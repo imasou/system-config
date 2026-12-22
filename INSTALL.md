@@ -69,7 +69,7 @@ herd start cow-store /mnt
 ## 4. Configure
 
 ```bash
-git clone <this repository> system-config
+git clone https://github.com/imasou/system-config system-config
 cd system-config
 blkid /dev/nvme0n1p1        # UUID for the ESP
 ```
