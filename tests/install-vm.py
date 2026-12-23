@@ -97,7 +97,8 @@ class Machine:
                      filename=f"{self.work}/{self.name}-{self.shots:02}.png")
 
     def read_until(self, pattern, timeout):
-        data, deadline = b"", time.time() + timeout
+        """Return the output before PATTERN, and the match."""
+        data, deadline = bytearray(), time.time() + timeout
         while time.time() < deadline:
             try:
                 chunk = self.serial.recv(65536)
@@ -105,10 +106,12 @@ class Machine:
                 chunk = b""
             self.log.write(chunk)
             self.log.flush()
+            # Search only the new data: an installation prints a lot.
+            start = max(0, len(data) - 100)
             data += chunk
-            match = re.search(pattern, data)
+            match = re.compile(pattern).search(data, start)
             if match:
-                return match
+                return bytes(data[:match.start()]), match
         self.screenshot()
         raise TimeoutError(f"no {pattern!r} within {timeout} s")
 
@@ -135,10 +138,10 @@ class Machine:
     def run(self, command, timeout=60):
         print(f"{self.name}# {command}", flush=True)
         self.serial.sendall(f"{command}; echo exit-$?-\n".encode())
-        match = self.read_until(rb"(?s)(.*)exit-(\d+)-", timeout)
-        output = match[1].decode(errors="replace").strip()
+        output, match = self.read_until(rb"exit-(\d+)-", timeout)
+        output = output.decode(errors="replace").strip()
         print(output[-3000:], flush=True)
-        if match[2] != b"0":
+        if match[1] != b"0":
             self.screenshot()
             raise RuntimeError(f"{command!r} failed")
         return output
@@ -170,7 +173,8 @@ def main(iso, code, variables, work):
     answers = "\\n".join([USER, "testhost", "Europe/Berlin", "60", "mirror",
                           PASSPHRASE, PASSPHRASE, "erase", ""])
     live.run(f"printf '{answers}' | /etc/system-config/install.sh "
-             "/dev/vda /dev/vdb /dev/vdc", 3 * 3600)
+             "/dev/vda /dev/vdb /dev/vdc 2>&1 | cat; test ${PIPESTATUS[1]} = 0",
+             3 * 3600)
     live.power_off()
 
     def boot(name):
