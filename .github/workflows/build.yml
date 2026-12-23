@@ -40,7 +40,7 @@ jobs:
             done)
           echo "$commits"
           hash=$(echo "$commits" | cat - channels.scm .github/setup-guix.sh | sha256sum | cut -c1-32)
-          echo "key=guix-$hash" >> "$GITHUB_OUTPUT"
+          echo "key=guix-v2-$hash" >> "$GITHUB_OUTPUT"
       - name: Look for a cached Guix
         id: cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
@@ -54,13 +54,20 @@ jobs:
         if: steps.cache.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
-          guix pull -C channels.scm --disable-authentication -p "$PWD/pulled"
+          # Codeberg sometimes drops large clones.
+          for attempt in 1 2 3; do
+            guix pull -C channels.scm --disable-authentication -p "$PWD/pulled" && break
+            [[ $attempt -lt 3 ]] || exit 1
+            sleep 60
+          done
           mkdir guix-cache
           readlink -f pulled > guix-cache/profile
           cp /etc/guix/signing-key.pub guix-cache/
           guix describe -p "$PWD/pulled" -f channels > guix-cache/channels.scm
           guix archive --export -r "$(cat guix-cache/profile)" > guix-cache/guix.nar
-          ls -lh guix-cache
+          # The live ISO needs the Guix checkout; sharing it avoids a new clone.
+          mv ~/.cache/guix guix-cache/user-cache
+          du -sh guix-cache/*
       - name: Show the channel commits
         run: |
           { echo '```scheme'; cat guix-cache/channels.scm; echo '```'; } |
@@ -99,6 +106,9 @@ jobs:
           # find the other channels.
           profile=$(cat guix-cache/profile)
           echo "$profile/bin" >> "$GITHUB_PATH"
+          mkdir -p ~/.cache
+          rm -rf ~/.cache/guix
+          mv guix-cache/user-cache ~/.cache/guix
           rm -r guix-cache
           "$profile/bin/guix" describe
       - name: Fill in example values
