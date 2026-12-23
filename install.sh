@@ -30,6 +30,10 @@ fill_config() { # file luks-uuid esp-uuid user host timezone
     -e "s|(timezone \"[^\"]*\")|(timezone \"$6\")|" \
     "$1"
   ! grep -q "\"REPLACE-ME" "$1" || die "unfilled REPLACE-ME left in $1"
+  local value
+  for value in "${@:2}"; do
+    grep -q "\"$value\"" "$1" || die "could not set '$value' in $1"
+  done
 }
 
 # Partition number $2 of disk $1: nvme0n1 -> nvme0n1p1, sda -> sda1.

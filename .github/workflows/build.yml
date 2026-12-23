@@ -134,6 +134,7 @@ jobs:
           rm -r guix-cache
           "$profile/bin/guix" describe
       - name: Fill in example values
+        if: matrix.name == 'system'         # the ISO ships the original
         run: |
           source ./install.sh
           fill_config configuration.scm 12345678-1234-1234-1234-123456789abc \
