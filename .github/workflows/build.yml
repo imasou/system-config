@@ -11,6 +11,10 @@ on:
   pull_request:
     paths: ['**.scm', install.sh, '.github/**']
   workflow_dispatch:
+    inputs:
+      install-test:
+        description: Install from the live ISO in a virtual machine
+        type: boolean
 
 permissions:
   contents: read
@@ -49,7 +53,7 @@ jobs:
           builds='[
             {"name": "system", "command": "system build configuration.scm"},
             {"name": "home", "command": "home build home.scm"},
-            {"name": "live ISO", "command": "system image -t iso9660 live.scm"}
+            {"name": "live ISO", "command": "system image -t iso9660 --root=result live.scm"}
           ]'
           # The live ISO is the slowest build: skip it if nothing it is built
           # from has changed.
@@ -77,6 +81,8 @@ jobs:
         run: |
           set -euo pipefail
           guix repl -- .github/fetch-channels.scm channels.scm
+          # Without the history, Guix cannot check the signatures.  The pinned
+          # commit hashes still guarantee the content.
           guix pull -C channels.scm --disable-authentication -p "$PWD/pulled"
           mkdir guix-cache
           readlink -f pulled > guix-cache/profile
@@ -129,9 +135,27 @@ jobs:
       - name: Fill in example values
         run: |
           source ./install.sh
-          fill_config configuration.scm ABCD-1234 user guix-desktop Europe/Berlin
+          fill_config configuration.scm 12345678-1234-1234-1234-123456789abc \
+            ABCD-1234 user guix-desktop Europe/Berlin
       - name: Build
         run: guix ${{ matrix.command }} --verbosity=1
+      - name: Install in a virtual machine
+        if: inputs.install-test && matrix.name == 'live ISO'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends \
+            qemu-system-x86 qemu-utils ovmf
+          sudo chmod 666 /dev/kvm
+          python3 tests/install-vm.py "$(readlink -f result)" \
+            /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_VARS_4M.fd "$PWD/vm"
+      - name: Keep the logs and screenshots
+        if: always() && inputs.install-test && matrix.name == 'live ISO'
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: install-test
+          path: |
+            vm/*.log
+            vm/*.png
       - name: Show the last build logs
         if: failure()
         run: |

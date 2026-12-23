@@ -10,7 +10,7 @@
 
 (use-modules (gnu)
              (gnu packages file-systems)        ;zfs
-             (gnu services linux)               ;zfs-service-type (hako/guix fork)
+             (gnu packages cpio)
              (gnu system install)               ;installation-os
              (nongnu packages linux)            ;linux-lts, linux-firmware
              (nonguix channels))
@@ -20,10 +20,9 @@
   (kernel linux-lts)
   (kernel-loadable-modules (list `(,zfs "module")))
   (firmware (cons linux-firmware (operating-system-firmware installation-os)))
+  (packages (cons* zfs cpio (operating-system-packages installation-os)))
   (services
-   (cons* (service zfs-service-type
-                   (zfs-configuration (auto-mount? #f)))
-          (simple-service 'nonguix-substitutes guix-service-type
+   (cons* (simple-service 'nonguix-substitutes guix-service-type
                           (guix-extension
                             (authorized-keys %nonguix-keys)
                             (substitute-urls %nonguix-substitute-urls)))
