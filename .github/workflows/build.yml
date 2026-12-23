@@ -40,7 +40,7 @@ jobs:
             done)
           echo "$commits"
           hash=$(echo "$commits" | cat - channels.scm .github/setup-guix.sh | sha256sum | cut -c1-32)
-          echo "key=guix-v2-$hash" >> "$GITHUB_OUTPUT"
+          echo "key=guix-v3-$hash" >> "$GITHUB_OUTPUT"
       - name: Look for a cached Guix
         id: cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
@@ -65,7 +65,14 @@ jobs:
           cp /etc/guix/signing-key.pub guix-cache/
           guix describe -p "$PWD/pulled" -f channels > guix-cache/channels.scm
           guix archive --export -r "$(cat guix-cache/profile)" > guix-cache/guix.nar
-          # The live ISO needs the Guix checkout; sharing it avoids a new clone.
+          # The live ISO needs a Guix checkout.  Fetch it with the pulled Guix,
+          # whose checkout cache differs from that of the installed release.
+          rm -rf ~/.cache/guix
+          for attempt in 1 2 3; do
+            pulled/bin/guix repl -- .github/fetch-guix-checkout.scm guix-cache/channels.scm && break
+            [[ $attempt -lt 3 ]] || exit 1
+            sleep 60
+          done
           mv ~/.cache/guix guix-cache/user-cache
           du -sh guix-cache/*
       - name: Show the channel commits
