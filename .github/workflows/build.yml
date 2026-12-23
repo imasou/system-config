@@ -61,7 +61,7 @@ jobs:
       - name: Name the cache
         id: key
         env:
-          KEY: guix-v4-${{ hashFiles('channels.scm', '.github/setup-guix.sh', '.github/fetch-guix-checkout.scm') }}
+          KEY: guix-v4-${{ hashFiles('channels.scm', '.github/fetch-guix-checkout.scm') }}
         run: echo "key=$KEY" >> "$GITHUB_OUTPUT"
       - name: Look for a cached Guix
         id: cache

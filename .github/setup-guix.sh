@@ -15,8 +15,12 @@ sudo rm -rf /usr/local/lib/android /usr/share/dotnet /usr/share/swift \
   /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache
 
 tarball=$(mktemp -d)/guix.tar.xz
-curl -fsSL --retry 5 --retry-all-errors -o "$tarball" \
-  "https://ftpmirror.gnu.org/guix/guix-binary-$VERSION.x86_64-linux.tar.xz"
+# ftpmirror redirects to a nearby mirror, which may be broken: fall back to the
+# main server.
+for url in https://ftpmirror.gnu.org https://ftp.gnu.org/gnu; do
+  curl -fsSL --retry 2 --retry-all-errors --connect-timeout 30 -o "$tarball" \
+    "$url/guix/guix-binary-$VERSION.x86_64-linux.tar.xz" && break
+done
 echo "$SHA256  $tarball" | sha256sum --check
 sudo tar --warning=no-timestamp -C / -xf "$tarball" ./gnu ./var/guix
 rm "$tarball"
