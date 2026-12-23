@@ -10,6 +10,7 @@
 
 (use-modules (gnu)
              (gnu packages file-systems)        ;zfs
+             (gnu packages base)                ;coreutils
              (gnu packages cpio)
              (gnu system install)               ;installation-os
              (nongnu packages linux)            ;linux-lts, linux-firmware
@@ -22,7 +23,9 @@
   (firmware (cons linux-firmware (operating-system-firmware installation-os)))
   (packages (cons* zfs cpio (operating-system-packages installation-os)))
   (services
-   (cons* (simple-service 'nonguix-substitutes guix-service-type
+   (cons* (extra-special-file "/usr/bin/env"          ;for install.sh
+                              (file-append coreutils "/bin/env"))
+          (simple-service 'nonguix-substitutes guix-service-type
                           (guix-extension
                             (authorized-keys %nonguix-keys)
                             (substitute-urls %nonguix-substitute-urls)))

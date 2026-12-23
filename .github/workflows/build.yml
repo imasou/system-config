@@ -50,10 +50,11 @@ jobs:
                   git fetch --quiet --depth=1 origin "$base" || base= ;;
             *) base= ;;
           esac
+          # The ISO is thrown away, so do not spend time compressing it.
           builds='[
             {"name": "system", "command": "system build configuration.scm"},
             {"name": "home", "command": "home build home.scm"},
-            {"name": "live ISO", "command": "system image -t iso9660 --root=result live.scm"}
+            {"name": "live ISO", "command": "system image -t uncompressed-iso9660 --root=result live.scm"}
           ]'
           # The live ISO is the slowest build: skip it if nothing it is built
           # from has changed.

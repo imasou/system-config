@@ -191,8 +191,8 @@ LUKS=$(partition "$SYSTEM_DISK" 2)
 ZPART=$(partition "$SYSTEM_DISK" 3)
 [[ -b $ESP && -b $LUKS && -b $ZPART ]] || die "partitions did not appear"
 
-# Secrets stay in RAM until the encrypted root is mounted.
-SECRETS=$(mktemp -d /dev/shm/install.XXXXXX)
+# The live system runs from RAM: the secrets do not reach a disk.
+SECRETS=$(mktemp -d)
 trap 'rm -rf "$SECRETS"' EXIT
 KEY_FILE=$SECRETS/passphrase
 (umask 077
