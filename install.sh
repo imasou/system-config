@@ -168,7 +168,9 @@ read -rsp "Passphrase: " PASSPHRASE; echo
 read -rsp "Again: " again; echo
 [[ $PASSPHRASE == "$again" ]] || die "the passphrases differ"
 ((${#PASSPHRASE} >= 8)) || die "use at least 8 characters"
-[[ $PASSPHRASE =~ ^[\ -~]+$ ]] || die "use only ASCII characters"
+if printf %s "$PASSPHRASE" | LC_ALL=C grep -q '[^ -~]'; then
+  die "use only ASCII characters"
+fi
 
 lsblk "${DISKS[@]}"
 echo "ALL DATA ON ${DISKS[*]} WILL BE LOST."
