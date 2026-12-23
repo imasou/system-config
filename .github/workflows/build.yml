@@ -61,7 +61,7 @@ jobs:
       - name: Name the cache
         id: key
         env:
-          KEY: guix-v4-${{ hashFiles('channels.scm', '.github/fetch-guix-checkout.scm') }}
+          KEY: guix-v5-${{ hashFiles('channels.scm', '.github/fetch-channels.scm') }}
         run: echo "key=$KEY" >> "$GITHUB_OUTPUT"
       - name: Look for a cached Guix
         id: cache
@@ -76,12 +76,8 @@ jobs:
         if: steps.cache.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
-          # Codeberg sometimes drops large clones.
-          for attempt in 1 2 3; do
-            guix pull -C channels.scm --disable-authentication -p "$PWD/pulled" && break
-            [[ $attempt -lt 3 ]] || exit 1
-            sleep 60
-          done
+          guix repl -- .github/fetch-channels.scm channels.scm
+          guix pull -C channels.scm --disable-authentication -p "$PWD/pulled"
           mkdir guix-cache
           readlink -f pulled > guix-cache/profile
           cp /etc/guix/signing-key.pub guix-cache/
@@ -90,11 +86,7 @@ jobs:
           # The live ISO needs a Guix checkout.  Fetch it with the pulled Guix,
           # whose checkout cache differs from that of the installed release.
           rm -rf ~/.cache/guix
-          for attempt in 1 2 3; do
-            pulled/bin/guix repl -- .github/fetch-guix-checkout.scm guix-cache/channels.scm && break
-            [[ $attempt -lt 3 ]] || exit 1
-            sleep 60
-          done
+          pulled/bin/guix repl -- .github/fetch-channels.scm channels.scm
           mv ~/.cache/guix guix-cache/user-cache
           du -sh guix-cache/*
       - name: Show the channel commits
