@@ -1,5 +1,7 @@
 # system-config
 
+[![Build](https://github.com/imasou/system-config/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/imasou/system-config/actions/workflows/build.yml)
+
 GNU Guix System and Guix Home configuration for a gaming desktop.
 
 - **Encrypted ZFS root**: native ZFS encryption, passphrase asked at boot
@@ -7,7 +9,8 @@ GNU Guix System and Guix Home configuration for a gaming desktop.
 - **Gaming**: Steam, Wine, MangoHud, GameMode, Vulkan
 - **X11 without a display manager**: log in on a tty, run `startx`
 
-> **Status: untested.** Nothing here has been built with Guix or installed yet.
+> **Status: builds, but not installed yet.** The system, home environment and ISO
+> build with Guix, but none of them has been booted or run.
 > `install.sh` wipes the target disk, so try it in a virtual machine first.
 > See the [to-do list](#to-do).
 
@@ -21,6 +24,7 @@ GNU Guix System and Guix Home configuration for a gaming desktop.
 | `install.sh` | Installer to run inside the live ISO; wipes the target disk |
 | `live.scm` | Live installer ISO with ZFS and this repository built in |
 | `deploy.scm` | Optional `guix deploy` to a remote machine |
+| `.github/` | Workflow that builds the configurations on GitHub Actions |
 | `tests/` | `tests/fill-config.sh` checks the installer's config filling |
 
 ## Why these channels
@@ -50,6 +54,13 @@ guix home reconfigure home.scm
 No window manager is included: `startx` opens a terminal. To use one, add it to
 `packages` in `home.scm` and start it from the `.xinitrc` entry there.
 
+## Automated builds
+
+GitHub Actions builds the system, the home environment and the live ISO on
+pushes to `main` and on pull requests, with example values in place of
+`REPLACE-ME`. The run summary lists the channel commits used. Nothing built is
+published, because the ZFS module may not be distributed in binary form.
+
 ## Known limitations
 
 - `guix system roll-back` and `switch-generation` do not update the limine
@@ -63,9 +74,9 @@ No window manager is included: `startx` opens a terminal. To use one, add it to
 
 Before the first real install:
 
-- [ ] Build the system: `guix system build configuration.scm`
-- [ ] Build the home environment: `guix home build home.scm`
-- [ ] Build the ISO: `guix system image -t iso9660 live.scm`
+- [x] Build the system: `guix system build configuration.scm`
+- [x] Build the home environment: `guix home build home.scm`
+- [x] Build the ISO: `guix system image -t iso9660 live.scm`
 - [ ] Run `install.sh` from the ISO in a UEFI virtual machine
 - [ ] Confirm that the installed system asks for the passphrase, imports the
       pool and boots
