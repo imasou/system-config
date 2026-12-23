@@ -23,6 +23,8 @@ USER = "alice"
 KEYS = {" ": "spc", "\n": "ret", "/": "slash", "-": "minus", ".": "dot",
         ">": "shift-dot", "<": "shift-comma", "&": "shift-7", ";": "semicolon"}
 
+HANGS = []                              # machines that did not shut down
+
 
 class Machine:
     """A QEMU virtual machine with a shell on its serial port."""
@@ -104,6 +106,9 @@ class Machine:
                 chunk = self.serial.recv(65536)
             except TimeoutError:
                 chunk = b""
+            else:
+                if not chunk:
+                    raise OSError("the machine stopped")
             self.log.write(chunk)
             self.log.flush()
             # Search only the new data: an installation prints a lot.
@@ -147,13 +152,34 @@ class Machine:
         return output
 
     def power_off(self):
-        self.serial.sendall(b"sync; herd stop root\n")
+        """Shut down.  If that hangs, record why, and go on with the test."""
+        self.serial.sendall(
+            b"echo 1 >/proc/sys/kernel/sysrq; echo 7 >/proc/sys/kernel/printk\n"
+            b"tail -n0 -f /var/log/messages &\n"
+            b"(trap '' TERM HUP; while sleep 3; do date; "
+            b"ps -eo pid,ppid,stat,wchan:20,args | grep -v ' \\['; done) &\n"
+            b"sync; herd stop root\n")
         try:
-            self.process.wait(180)
+            self.read_until(rb"never printed", 120)
+        except (TimeoutError, OSError):
+            pass
+        try:
+            self.process.wait(1)
+            return
         except subprocess.TimeoutExpired:
+            pass
+        print(f"{self.name}: did not shut down", flush=True)
+        HANGS.append(self.name)
+        for console in "f1", "f3", "f12":
+            self.press("ctrl", "alt", console)
+            time.sleep(2)
             self.screenshot()
-            self.process.kill()
-            raise
+        for key in "w", "t":                    # blocked tasks, all tasks
+            self.press("alt", "sysrq", key)
+            time.sleep(3)
+            self.screenshot()
+        self.process.kill()
+        self.process.wait()
 
 
 def main(iso, code, variables, work):
@@ -210,6 +236,8 @@ def main(iso, code, variables, work):
     system.run("test $(findmnt -no FSTYPE /home) = ext4")
     system.run("herd status")
     system.power_off()
+    if HANGS:
+        sys.exit(f"install-vm: did not shut down: {', '.join(HANGS)}")
     print("install-vm: OK")
 
 
