@@ -16,31 +16,53 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  # Pushes to main do not cancel each other: each may skip the live ISO.
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: true
 
 jobs:
   # Pull the channels once and hand the resulting Guix to the build jobs.
-  # Cached until a channel gets new commits.
+  # Cached until the pinned commits in channels.scm change.
   channels:
     runs-on: ubuntu-24.04
     outputs:
       key: ${{ steps.key.outputs.key }}
+      builds: ${{ steps.builds.outputs.builds }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-      - name: Find the latest channel commits
-        id: key
+        with:
+          fetch-depth: 2
+      - name: Choose what to build
+        id: builds
+        env:
+          EVENT: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
         run: |
           set -euo pipefail
-          urls=$(grep -oP '\(url "\K[^"]+' channels.scm)
-          branches=$(grep -oP '\(branch "\K[^"]+' channels.scm)
-          commits=$(paste <(echo "$urls") <(echo "$branches") |
-            while read -r url branch; do
-              git ls-remote --exit-code "$url" "refs/heads/$branch"
-            done)
-          echo "$commits"
-          hash=$(echo "$commits" | cat - channels.scm .github/setup-guix.sh | sha256sum | cut -c1-32)
-          echo "key=guix-v3-$hash" >> "$GITHUB_OUTPUT"
+          # A pull request is checked out as a merge into its base branch.
+          case $EVENT in
+            pull_request) base=HEAD^1 ;;
+            push) base=$BEFORE
+                  git fetch --quiet --depth=1 origin "$base" || base= ;;
+            *) base= ;;
+          esac
+          builds='[
+            {"name": "system", "command": "system build configuration.scm"},
+            {"name": "home", "command": "home build home.scm"},
+            {"name": "live ISO", "command": "system image -t iso9660 live.scm"}
+          ]'
+          # The live ISO is the slowest build: skip it if nothing it is built
+          # from has changed.
+          if [[ -n $base ]] &&
+             git diff --quiet "$base" HEAD -- live.scm channels.scm .github; then
+            builds=$(jq 'map(select(.name != "live ISO"))' <<< "$builds")
+          fi
+          echo "builds=$(jq -c . <<< "$builds")" | tee -a "$GITHUB_OUTPUT"
+      - name: Name the cache
+        id: key
+        env:
+          KEY: guix-v4-${{ hashFiles('channels.scm', '.github/setup-guix.sh', '.github/fetch-guix-checkout.scm') }}
+        run: echo "key=$KEY" >> "$GITHUB_OUTPUT"
       - name: Look for a cached Guix
         id: cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
@@ -86,13 +108,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - name: system
-            command: system build configuration.scm
-          - name: home
-            command: home build home.scm
-          - name: live ISO
-            command: system image -t iso9660 live.scm
+        include: ${{ fromJSON(needs.channels.outputs.builds) }}
     name: ${{ matrix.name }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6

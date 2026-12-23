@@ -54,12 +54,26 @@ guix home reconfigure home.scm
 No window manager is included: `startx` opens a terminal. To use one, add it to
 `packages` in `home.scm` and start it from the `.xinitrc` entry there.
 
+### Updating
+
+`channels.scm` pins each channel to a commit, so every build uses the same
+package versions. To update, replace each `commit` with the latest one of its
+branch, then pull and reconfigure as above:
+
+```bash
+git ls-remote https://codeberg.org/hako/guix.git trunk
+git ls-remote https://gitlab.com/nonguix/nonguix master
+git ls-remote https://codeberg.org/hako/rosenthal.git trunk
+```
+
 ## Automated builds
 
 GitHub Actions builds the system, the home environment and the live ISO on
 pushes to `main` and on pull requests, with example values in place of
-`REPLACE-ME`. The run summary lists the channel commits used. Nothing built is
-published, because the ZFS module may not be distributed in binary form.
+`REPLACE-ME`. The live ISO is skipped unless `live.scm`, `channels.scm` or
+`.github/` changed; start the workflow by hand to build it anyway. The run
+summary lists the channel commits used. Nothing built is published, because the
+ZFS module may not be distributed in binary form.
 
 ## Known limitations
 
