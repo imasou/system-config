@@ -1,0 +1,158 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Builds the system, the home environment and the live ISO.  Nothing built
+# here is published: the ZFS module may not be distributed in binary form.
+name: Build
+
+on:
+  push:
+    branches: [main]
+    paths: ['**.scm', install.sh, '.github/**']
+  pull_request:
+    paths: ['**.scm', install.sh, '.github/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  # Pushes to main do not cancel each other: each may skip the live ISO.
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  # Pull the channels once and hand the resulting Guix to the build jobs.
+  # Cached until the pinned commits in channels.scm change.
+  channels:
+    runs-on: ubuntu-24.04
+    outputs:
+      key: ${{ steps.key.outputs.key }}
+      builds: ${{ steps.builds.outputs.builds }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 2
+      - name: Choose what to build
+        id: builds
+        env:
+          EVENT: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          # A pull request is checked out as a merge into its base branch.
+          case $EVENT in
+            pull_request) base=HEAD^1 ;;
+            push) base=$BEFORE
+                  git fetch --quiet --depth=1 origin "$base" || base= ;;
+            *) base= ;;
+          esac
+          builds='[
+            {"name": "system", "command": "system build configuration.scm"},
+            {"name": "home", "command": "home build home.scm"},
+            {"name": "live ISO", "command": "system image -t iso9660 live.scm"}
+          ]'
+          # The live ISO is the slowest build: skip it if nothing it is built
+          # from has changed.
+          if [[ -n $base ]] &&
+             git diff --quiet "$base" HEAD -- live.scm channels.scm .github; then
+            builds=$(jq 'map(select(.name != "live ISO"))' <<< "$builds")
+          fi
+          echo "builds=$(jq -c . <<< "$builds")" | tee -a "$GITHUB_OUTPUT"
+      - name: Name the cache
+        id: key
+        env:
+          KEY: guix-v4-${{ hashFiles('channels.scm', '.github/setup-guix.sh', '.github/fetch-guix-checkout.scm') }}
+        run: echo "key=$KEY" >> "$GITHUB_OUTPUT"
+      - name: Look for a cached Guix
+        id: cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: guix-cache
+          key: ${{ steps.key.outputs.key }}
+      - name: Install Guix
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: .github/setup-guix.sh
+      - name: Pull the channels
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          # Codeberg sometimes drops large clones.
+          for attempt in 1 2 3; do
+            guix pull -C channels.scm --disable-authentication -p "$PWD/pulled" && break
+            [[ $attempt -lt 3 ]] || exit 1
+            sleep 60
+          done
+          mkdir guix-cache
+          readlink -f pulled > guix-cache/profile
+          cp /etc/guix/signing-key.pub guix-cache/
+          guix describe -p "$PWD/pulled" -f channels > guix-cache/channels.scm
+          guix archive --export -r "$(cat guix-cache/profile)" > guix-cache/guix.nar
+          # The live ISO needs a Guix checkout.  Fetch it with the pulled Guix,
+          # whose checkout cache differs from that of the installed release.
+          rm -rf ~/.cache/guix
+          for attempt in 1 2 3; do
+            pulled/bin/guix repl -- .github/fetch-guix-checkout.scm guix-cache/channels.scm && break
+            [[ $attempt -lt 3 ]] || exit 1
+            sleep 60
+          done
+          mv ~/.cache/guix guix-cache/user-cache
+          du -sh guix-cache/*
+      - name: Show the channel commits
+        run: |
+          { echo '```scheme'; cat guix-cache/channels.scm; echo '```'; } |
+            tee -a "$GITHUB_STEP_SUMMARY"
+
+  build:
+    needs: channels
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.channels.outputs.builds) }}
+    name: ${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - name: Install Guix
+        run: .github/setup-guix.sh
+      - name: Restore the pulled Guix
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: guix-cache
+          key: ${{ needs.channels.outputs.key }}
+          fail-on-cache-miss: true
+      - name: Import the pulled Guix
+        run: |
+          set -euo pipefail
+          sudo guix archive --authorize < guix-cache/signing-key.pub
+          guix archive --import < guix-cache/guix.nar
+          # Run it from its profile: through a link elsewhere, Guix does not
+          # find the other channels.
+          profile=$(cat guix-cache/profile)
+          echo "$profile/bin" >> "$GITHUB_PATH"
+          mkdir -p ~/.cache
+          rm -rf ~/.cache/guix
+          mv guix-cache/user-cache ~/.cache/guix
+          rm -r guix-cache
+          "$profile/bin/guix" describe
+      - name: Fill in example values
+        run: |
+          source ./install.sh
+          fill_config configuration.scm ABCD-1234 user guix-desktop Europe/Berlin
+      - name: Build
+        run: guix ${{ matrix.command }} --verbosity=1
+      - name: Show the last build logs
+        if: failure()
+        run: |
+          sudo find /var/log/guix/drvs -type f -printf '%T@ %p\n' | sort -n | tail -3 |
+            while read -r _ log; do
+              echo "::group::$log"
+              case $log in
+                *.gz) sudo zcat "$log" ;;
+                *.bz2) sudo bzcat "$log" ;;
+                *) sudo cat "$log" ;;
+              esac | tail -100
+              echo "::endgroup::"
+            done
+      - name: Disk usage
+        if: always()
+        run: df -h /
