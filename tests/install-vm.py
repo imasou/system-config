@@ -2,14 +2,19 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Install from the live ISO in a virtual machine, then check the result.
 
-Usage: install-vm.py ISO OVMF_CODE OVMF_VARS WORK-DIRECTORY
+Usage: install-vm.py ISO OVMF_CODE OVMF_VARS WORK-DIRECTORY [SCENARIO...]
 
-Runs install.sh on one system disk and two storage disks, with the answers in
-this directory.  Cuts the power during the installation and continues it, boots
-the installed system, and checks its users and file systems.  Then checks that it
-still boots without the ZFS pools.  The servers of the Guix source code are
-blocked, because installing must work without them.  Needs KVM, qemu-system-x86
-and network access.
+Runs both scenarios by default:
+
+whole-disk  Run install.sh on one system disk and two storage disks, encrypted and
+            with ZFS.  Cut the power during the installation and continue it, boot
+            the installed system, and check its users and file systems.  Then check
+            that it still boots without the ZFS pools.
+beside      Install into an existing partition, next to another system, without
+            encryption and ZFS.
+
+The servers of the Guix source code are blocked, because installing must work
+without them.  Needs KVM, qemu-system-x86 and network access.
 """
 
 import json
@@ -164,17 +169,23 @@ class Machine:
             raise
 
 
-def main(iso, code, variables, work):
-    os.makedirs(work, exist_ok=True)
-    shutil.copy(variables, f"{work}/vars.fd")
-    variables = f"{work}/vars.fd"
-    disks = [f"{work}/disk{number}.qcow2" for number in range(3)]
-    for disk, size in zip(disks, ("80G", "10G", "10G")):
-        subprocess.run(["qemu-img", "create", "-q", "-f", "qcow2", disk, size],
-                       check=True)
+class Scenario:
+    """One set of virtual disks, and the machines that use them."""
 
-    def boot_live(name):
-        machine = Machine(work, name, disks, code, variables, iso)
+    def __init__(self, iso, code, variables, work, sizes):
+        os.makedirs(work, exist_ok=True)
+        self.iso, self.code, self.work = iso, code, work
+        self.variables = f"{work}/vars.fd"
+        shutil.copy(variables, self.variables)
+        self.disks = []
+        for number, size in enumerate(sizes):
+            self.disks.append(f"{work}/disk{number}.qcow2")
+            subprocess.run(["qemu-img", "create", "-q", "-f", "qcow2",
+                            self.disks[-1], size], check=True)
+
+    def boot_live(self, name):
+        machine = Machine(self.work, name, self.disks, self.code,
+                          self.variables, self.iso)
         time.sleep(60)
         machine.screenshot()            # the first console shows the installer
         machine.shell("f3", ["", SERIAL_SHELL], 300)
@@ -184,12 +195,44 @@ def main(iso, code, variables, work):
                     "break; sleep 2; done", 180)
         return machine
 
-    live = boot_live("live")
-    options = (f"--unattended --answers={TESTS}/answers.scm "
-               f"--credentials={TESTS}/credentials.scm")
-    live.run(f"{INSTALL} --dry-run {options} 2>&1", 1200)
+    def boot(self, name, passphrase=None):
+        machine = Machine(self.work, name, self.disks, self.code, self.variables)
+        time.sleep(25)
+        machine.screenshot()
+        if passphrase:
+            machine.type(passphrase + "\n")
+        time.sleep(60)
+        machine.screenshot()
+        machine.shell("f2", [USER, PASSWORD, f'sudo sh -c "{SERIAL_SHELL}"',
+                             PASSWORD], 300)
+        return machine
+
+
+def options(name):
+    return (f"--unattended --answers={TESTS}/{name}.scm "
+            f"--credentials={TESTS}/credentials.scm")
+
+
+def check_system(system):
+    """Check what does not depend on the disks."""
+    system.run(f"test $(stat -c %U /home/{USER}) = {USER}")
+    system.run("grep -q '^root:!:' /etc/shadow && id bob")
+    system.run("test $(hostname) = testhost")
+    system.run(f"test -e /home/{USER}/.guix-home/profile/bin/alacritty")
+    # The new system can be changed without downloading the channels.
+    system.run("guix describe | grep nonguix")
+    system.run("guix system build --no-grafts "
+               "/etc/system-config/configuration.scm", 900)
+    system.run("herd status")
+
+
+def install_whole_disk(*arguments):
+    """Encrypted, with ZFS, on empty disks, with a power cut."""
+    scenario = Scenario(*arguments, ("80G", "10G", "10G"))
+    live = scenario.boot_live("live")
+    live.run(f"{INSTALL} --dry-run {options('answers')} 2>&1", 1200)
     live.run("test -z \"$(lsblk -nro FSTYPE /dev/vda | tr -d '[:space:]')\"")
-    live.run(f"({INSTALL} {options} > /root/install.log 2>&1 &)")
+    live.run(f"({INSTALL} {options('answers')} > /root/install.log 2>&1 &)")
     # Cut the power once some downloads are finished.
     live.run("until test $(ls /mnt/tmp/guix-inst/store 2>/dev/null | wc -l) "
              "-gt 300; do sleep 5; pgrep -f install.sh >/dev/null || break; "
@@ -198,54 +241,72 @@ def main(iso, code, variables, work):
     live.process.kill()
     live.process.wait()
 
-    live = boot_live("live-resumed")
+    live = scenario.boot_live("live-resumed")
     live.run(f"{INSTALL} --resume <<< '{PASSPHRASE}' 2>&1 | cat; "
              "test ${PIPESTATUS[0]} = 0", 3 * 3600)
     live.run("lsblk -nro PARTLABEL | grep guix-root")
     live.restart()
 
-    def boot(name):
-        machine = Machine(work, name, disks, code, variables)
-        time.sleep(25)
-        machine.screenshot()
-        machine.type(PASSPHRASE + "\n")
-        time.sleep(60)
-        machine.shell("f2", [USER, PASSWORD, f'sudo sh -c "{SERIAL_SHELL}"',
-                             PASSWORD], 300)
-        return machine
-
     for name in "first-boot", "second-boot":
-        system = boot(name)
+        system = scenario.boot(name, PASSPHRASE)
         system.run("test $(findmnt -no FSTYPE /) = ext4")
         system.run("test $(findmnt -no FSTYPE /home) = zfs")
         system.run("test $(findmnt -no FSTYPE /storage) = zfs")
         system.run("test $(zfs get -Ho value encryption ssd/home) != off")
         system.run("zpool status -x | grep 'all pools are healthy'")
-        for path in f"/home/{USER}", "/storage":
-            system.run(f"test $(stat -c %U {path}) = {USER}")
-        system.run("grep -q '^root:!:' /etc/shadow && id bob")
-        system.run("test $(hostname) = testhost && date | grep E[SD]T")
+        system.run(f"test $(stat -c %U /storage) = {USER}")
+        system.run("test -z \"$(ls /etc/zfs/create-*)\"")
+        system.run("date | grep E[SD]T")
         system.run("ls -d /run/current-system/locale/*/de_DE.utf8")
-        # The new system can be changed without downloading the channels.
-        system.run("guix describe | grep nonguix")
-        system.run("guix system build --no-grafts "
-                   "/etc/system-config/configuration.scm", 900)
+        check_system(system)
         if name == "first-boot":
             system.run(f"echo kept > /home/{USER}/file; echo kept > /storage/file")
         system.run(f"grep kept /home/{USER}/file /storage/file")
-        system.run("herd status")
         system.restart()
 
-    system = boot("before-damage")
+    system = scenario.boot("before-damage", PASSPHRASE)
     system.run("dd if=/dev/zero of=/dev/vda3 bs=1M count=8 conv=fsync; "
                "dd if=/dev/zero of=/dev/vda3 bs=1M count=8 conv=fsync "
                "seek=$(($(blockdev --getsize64 /dev/vda3) / 1048576 - 8))")
     system.process.kill()
     system.process.wait()
-    system = boot("without-pool")
+    system = scenario.boot("without-pool", PASSPHRASE)
     system.run("test $(findmnt -no FSTYPE /home) = ext4")
     system.run("herd status")
     system.restart()
+
+
+def install_beside(*arguments):
+    """Not encrypted, on Btrfs, next to another system on the same disk."""
+    scenario = Scenario(*arguments, ("80G",))
+    live = scenario.boot_live("live")
+    live.run("parted -s /dev/vda -- mklabel gpt mkpart ESP fat32 1MiB 513MiB "
+             "set 1 esp on mkpart other 513MiB 5GiB mkpart new 5GiB 100% && "
+             "sleep 3 && mkfs.fat -F 32 /dev/vda1 && mkfs.ext4 -q /dev/vda2")
+    for number in 1, 2:
+        live.run(f"mount /dev/vda{number} /media && mkdir -p /media/EFI/BOOT && "
+                 "echo other > /media/EFI/BOOT/BOOTX64.EFI && umount /media")
+    live.run(f"{INSTALL} {options('answers-beside')} 2>&1 | cat; "
+             "test ${PIPESTATUS[0]} = 0", 3 * 3600)
+    live.restart()
+
+    system = scenario.boot("first-boot")
+    system.run("test $(findmnt -no FSTYPE /) = btrfs")
+    system.run("test ! -e /sys/module/zfs")
+    system.run("grep other /efi/EFI/BOOT/BOOTX64.EFI")
+    system.run("mount /dev/vda2 /mnt && grep other /mnt/EFI/BOOT/BOOTX64.EFI")
+    check_system(system)
+    system.restart()
+
+
+def main(iso, code, variables, work, *names):
+    scenarios = {"whole-disk": install_whole_disk, "beside": install_beside}
+    for name in names or scenarios:
+        print(f"=== {name}", flush=True)
+        scenarios[name](iso, code, variables, f"{work}/{name}")
+        for disk in os.listdir(f"{work}/{name}"):
+            if disk.endswith(".qcow2"):
+                os.remove(f"{work}/{name}/{disk}")
     print("install-vm: OK")
 
 

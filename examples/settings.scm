@@ -8,8 +8,9 @@
  (login-screen . "none")                ;"gdm", "sddm", "lightdm" or "none"
  (graphics . "nvidia")                  ;"nvidia", "nvidia-open" or "mesa"
  (audio . "pipewire")                   ;"pipewire", "pulseaudio" or "none"
- ;; Any of bluetooth, printing, firewall, power, zram, ssh, fonts and gaming.
- (features "firewall" "zram" "fonts" "gaming")
+ ;; Any of bluetooth, printing, firewall, power, zram, ssh, fonts, gaming and
+ ;; snapshots.
+ (features "snapshots" "firewall" "zram" "fonts" "gaming")
  (packages "vim" "git")                 ;for all users
  (users ((name . "user")
          (comment . "")

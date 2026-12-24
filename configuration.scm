@@ -9,6 +9,8 @@
 ;;; examples/.
 
 (use-modules (gnu)
+             (gnu packages base)                ;coreutils
+             (gnu packages bash)
              (gnu packages file-systems)        ;zfs
              (gnu services cups)
              (gnu services guix)                ;guix-home-service-type
@@ -45,6 +47,17 @@
 
 (define nvidia?
   (->bool (member (setting 'graphics) '("nvidia" "nvidia-open"))))
+
+(define* (disk-setting key #:optional default)
+  (match (assq key %disks)
+    ((_ . value) value)
+    (#f default)))
+
+;; UUID of the LUKS partition with the root, or #f if it is not encrypted.
+(define %luks (disk-setting 'luks))
+;; Whether /home is on the ZFS pool "ssd", and whether there is any pool.
+(define home-pool? (disk-setting 'home-pool? #t))
+(define zfs? (or home-pool? (disk-setting 'storage-pool? #t)))
 
 (define (feature? name)
   (member name (setting 'features '())))
@@ -185,7 +198,9 @@ fi
 (define %home-dataset "/ssd/home")
 
 ;; Import all ZFS pools, unlock them with the key in /etc/zfs, and mount their
-;; datasets.  This always succeeds: a missing disk must not stop the boot.
+;; datasets.  At the first start, create the pools with the scripts that
+;; install.sh left in /etc/zfs.  This always succeeds: a missing disk must not stop
+;; the boot.
 (define zfs-service
   (simple-service
    'zfs shepherd-root-service-type
@@ -205,15 +220,73 @@ fi
                    (zpool #$(file-append zfs "/sbin/zpool"))
                    (zfs #$(file-append zfs "/sbin/zfs")))
                (system* modprobe "--" "zfs")
+               (setenv "PATH" (string-append #$(file-append zfs "/sbin") ":"
+                                             #$(file-append coreutils "/bin")))
+               (for-each (lambda (pool)
+                           (let ((script (string-append "/etc/zfs/create-"
+                                                        pool)))
+                             (when (and (file-exists? script)
+                                        (zero? (system*
+                                                #$(file-append bash "/bin/bash")
+                                                script)))
+                               (delete-file script))))
+                         '("ssd" "storage"))
                (system* zpool "import" "-a" "-N")
                (system* zfs "load-key" "-a")
                (system* zfs "mount" "-a")
-               (mkdir-p #$%home-dataset)
+               #$@(if home-pool?
+                      #~((mkdir-p #$%home-dataset))
+                      #~())
                #t))))
       (stop
        #~(lambda _
            (system* #$(file-append zfs "/sbin/zpool") "export" "-a")
            #f))))))
+
+;; Every hour, take a snapshot of /home and delete those older than a week.
+(define snapshot-service
+  (simple-service
+   'zfs-snapshots shepherd-root-service-type
+   (list
+    (shepherd-service
+      (documentation "Take hourly snapshots of /home.")
+      (provision '(zfs-snapshots))
+      (requirement '(zfs user-processes))
+      (modules '((shepherd service timer)))
+      (start
+       #~(make-timer-constructor
+          (calendar-event #:minutes '(0))
+          (command
+           '(#$(program-file
+                "zfs-snapshots"
+                #~(begin
+                    (use-modules (ice-9 popen)
+                                 (ice-9 rdelim)
+                                 (srfi srfi-19))
+                    (define zfs #$(file-append zfs "/sbin/zfs"))
+                    (define dataset "ssd/home")
+                    (define prefix (string-append dataset "@hourly-"))
+                    (define (name time)
+                      ;; These names sort by time.
+                      (string-append prefix
+                                     (date->string (time-utc->date time 0)
+                                                   "~Y-~m-~d-~H~M")))
+                    (define now (current-time time-utc))
+                    (define oldest
+                      (name (subtract-duration
+                             now (make-time time-duration 0 (* 7 24 3600)))))
+                    (system* zfs "snapshot" (name now))
+                    (let ((port (open-pipe* OPEN_READ zfs "list" "-H" "-o" "name"
+                                            "-t" "snapshot" "-d" "1" dataset)))
+                      (let loop ()
+                        (let ((snapshot (read-line port)))
+                          (unless (eof-object? snapshot)
+                            (when (and (string-prefix? prefix snapshot)
+                                       (string<? snapshot oldest))
+                              (system* zfs "destroy" snapshot))
+                            (loop))))
+                      (close-pipe port))))))))
+      (stop #~(make-timer-destructor))))))
 
 (define transform
   (if nvidia?
@@ -231,54 +304,70 @@ fi
 
    ;; LTS kernel: the ZFS module tracks LTS releases.
    (kernel linux-lts)
-   (kernel-loadable-modules (list `(,zfs "module")))
+   (kernel-loadable-modules (if zfs? (list `(,zfs "module")) '()))
    (initrd microcode-initrd)
    (firmware (list linux-firmware))
 
    ;; GRUB asks for the disk passphrase.  The extra initrd holds a key for the
-   ;; same partition, so that Linux does not ask again.
+   ;; same partition, so that Linux does not ask again.  The "removable" GRUB
+   ;; starts on any machine, but takes the place of other systems' fallback.
    (bootloader (bootloader-configuration
-                 (bootloader grub-efi-removable-bootloader)
+                 (bootloader (if (disk-setting 'removable? #t)
+                                 grub-efi-removable-bootloader
+                                 grub-efi-bootloader))
                  (targets '("/efi"))
                  (keyboard-layout keyboard-layout)
-                 (extra-initrd "/key-file.cpio")))
+                 (extra-initrd (and %luks "/key-file.cpio"))))
    (mapped-devices
-    (list (mapped-device
-            (source (uuid (assq-ref %disks 'luks)))
-            (target "cryptroot")
-            (type luks-device-mapping)
-            (arguments '(#:key-file "/key-file.bin"
-                         #:allow-discards? #t)))))
+    (if %luks
+        (list (mapped-device
+                (source (uuid %luks))
+                (target "cryptroot")
+                (type luks-device-mapping)
+                (arguments '(#:key-file "/key-file.bin"
+                             #:allow-discards? #t))))
+        '()))
 
-   (file-systems (cons* (file-system
-                          (type "ext4")
-                          (device "/dev/mapper/cryptroot")
-                          (mount-point "/")
-                          (dependencies mapped-devices))
-                        (file-system
-                          (type "vfat")
-                          (device (uuid (assq-ref %disks 'esp) 'fat))
-                          (mount-point "/efi"))
-                        (file-system
-                          (type "none")
-                          (device %home-dataset)
-                          (mount-point "/home")
-                          (flags '(bind-mount))
-                          (check? #f)
-                          (shepherd-requirements '(zfs)))
-                        %base-file-systems))
+   (file-systems
+    (append
+     (list (file-system
+             (type (disk-setting 'root-type "ext4"))
+             (device (if %luks
+                         "/dev/mapper/cryptroot"
+                         (uuid (disk-setting 'root))))
+             (mount-point "/")
+             (options (and (equal? "btrfs" (disk-setting 'root-type))
+                           "compress=zstd"))
+             (dependencies mapped-devices))
+           (file-system
+             (type "vfat")
+             (device (uuid (disk-setting 'esp) 'fat))
+             (mount-point "/efi")))
+     (if home-pool?
+         (list (file-system
+                 (type "none")
+                 (device %home-dataset)
+                 (mount-point "/home")
+                 (flags '(bind-mount))
+                 (check? #f)
+                 (shepherd-requirements '(zfs))))
+         '())
+     %base-file-systems))
 
    (users (append %users %base-user-accounts))
 
-   (packages (append (list zfs)
+   (packages (append (if zfs? (list zfs) '())
                      desktop-packages
                      feature-packages
                      (map specification->package (setting 'packages '()))
                      %base-packages))
 
    (services
-    (append (list zfs-service
-                  (simple-service 'nonguix-substitutes guix-service-type
+    (append (if zfs? (list zfs-service) '())
+            (if (and home-pool? (feature? "snapshots"))
+                (list snapshot-service)
+                '())
+            (list (simple-service 'nonguix-substitutes guix-service-type
                                   (guix-extension
                                     (authorized-keys %nonguix-keys)
                                     (substitute-urls %nonguix-substitute-urls))))

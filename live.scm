@@ -1,7 +1,7 @@
 ;;; SPDX-License-Identifier: GPL-3.0-or-later
 ;;;
 ;;; Live installer ISO: the standard Guix installation image plus the
-;;; nonguix kernel and firmware, ZFS, nonguix substitutes, the Guix that builds
+;;; nonguix kernel and firmware, nonguix substitutes, the Guix that builds
 ;;; it with its channels, and this repository in /etc/system-config.  It starts
 ;;; install.sh on the first console.  Build from this directory, with the
 ;;; channels in channels.scm, with:
@@ -11,7 +11,6 @@
 (use-modules (gnu)
              (gnu packages base)                ;coreutils
              (gnu packages bash)
-             (gnu packages file-systems)        ;zfs
              (gnu packages cpio)
              (gnu packages linux)               ;kbd
              (gnu packages ncurses)             ;dialog
@@ -63,9 +62,8 @@ exec bash --login"))))
 (operating-system
   (inherit installation-os)
   (kernel linux-lts)
-  (kernel-loadable-modules (list `(,zfs "module")))
   (firmware (cons linux-firmware (operating-system-firmware installation-os)))
-  (packages (cons* zfs cpio dialog kbd
+  (packages (cons* cpio dialog kbd
                    (operating-system-packages installation-os)))
   (services
    (cons* (service mingetty-service-type

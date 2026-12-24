@@ -16,7 +16,18 @@
   `(("path" . ,path) ("size" . ,(* gib (expt 1024 3))) ("type" . "disk")
     ("model" . "Test disk") ,@rest))
 
-(define test-disks (list (disk "/dev/vda" 100) (disk "/dev/vdb" 10)
+(define (partition number gib type)
+  `(("path" . ,(format #f "/dev/vdd~a" number)) ("size" . ,(* gib (expt 1024 3)))
+    ("parttype" . ,type) ("pttype" . "gpt")))
+
+(define test-disks (list (disk "/dev/vda" 100)
+                         (disk "/dev/vdd" 200
+                               `("children"
+                                 . ,(vector
+                                     (partition 1 1 "c12a7328-f81f-11d2-ba4b-\
+00a0c93ec93b")
+                                     (partition 2 50 "") (partition 3 50 "")
+                                     (partition 4 20 "")))) (disk "/dev/vdb" 10)
                          (disk "/dev/vdc" 10)))
 (set! list-disks (lambda () test-disks))
 
@@ -51,6 +62,31 @@
  '("/dev/sdz" 39 95 ("/dev/vdb" "/dev/vdb") ("/dev/sdz" "/dev/vdc") #f
    "raidz1" "-x" "Mars/Base" "de_DE" ("us" "nope") () "windows"
    "xdm" #f "oss" ("firewall" "nope") ("htop" "no-such-package")))
+
+(define (partitions esp root home)
+  (define (path number) (and number (format #f "/dev/vdd~a" number)))
+  `((esp . ,(path esp)) (root . ,(path root)) (home . ,(path home))))
+
+(for-each
+ (lambda (name count chosen home)
+   (test-equal name count
+     (with-state (answer! 'system-disk #f) (answer! 'partitions chosen)
+                 (answer! 'home home) (length (problems)))))
+ '("partitions" "partitions without ZFS" "small root" "missing home"
+   "same partition twice" "not an ESP")
+ '(0 0 1 1 1 1)
+ (list (partitions 1 2 3) (partitions 1 2 #f) (partitions 1 4 3)
+       (partitions 1 2 #f) (partitions 1 2 2) (partitions 3 2 4))
+ '("zfs" "root" "zfs" "zfs" "zfs" "zfs"))
+
+(test-assert "a storage disk with a chosen partition"
+  (with-state (answer! 'system-disk #f)
+              (answer! 'partitions (partitions 1 2 3))
+              (answer! 'storage-disks '("/dev/vdd"))
+              (pair? (problems))))
+(test-equal "no encryption needs no passphrase" '()
+  (with-state (answer! 'encryption? #f) (credential! 'disk-passphrase #f)
+              (problems)))
 
 (test-equal "a user without a password" 1
   (with-state (credential! 'user-passwords '()) (length (problems))))
@@ -98,6 +134,7 @@
       (and (string-contains settings "alice")
            (not (string-contains settings "$6$"))
            (string=? plan "SYSTEM_DISK=/dev/vda\nROOT_GIB=60\n\
+ESP=\nROOT=\nHOME_PARTITION=\nROOT_TYPE=ext4\nHOME_ON=zfs\nENCRYPT=yes\n\
 STORAGE_DISKS=(/dev/vdb /dev/vdc)\nSTORAGE_LAYOUT=mirror\n")
            (string-prefix? "root:!:" shadow)
            (string-contains shadow "\nalice:$6$")))))

@@ -11,9 +11,9 @@
 #   --unattended   do not ask: ERASE the disks named in the answers at once
 #   --resume       continue an installation that was interrupted
 #
-# The system disk gets the ESP, the encrypted ext4 root and an encrypted ZFS pool
-# for /home.  Storage disks form a second encrypted pool, mounted on /storage.
-# One passphrase unlocks everything.  Nothing is erased before the settings and
+# By default, the system disk gets the ESP, the encrypted ext4 root and an encrypted
+# ZFS pool for /home.  Storage disks form a second encrypted pool, mounted on
+# /storage.  One passphrase unlocks everything.  Nothing is erased before the settings and
 # the download servers have been checked.
 
 set -euo pipefail
@@ -51,7 +51,7 @@ stable_name() {
 check_machine() {
   local cmd
   [[ $EUID -eq 0 ]] || die "run as root"
-  for cmd in zpool zfs cryptsetup cpio dialog parted mkfs.fat mkfs.ext4 wipefs \
+  for cmd in cryptsetup cpio dialog parted mkfs.fat mkfs.ext4 mkfs.btrfs wipefs \
     blkid lsblk unshare guix herd; do
     command -v "$cmd" >/dev/null || die "'$cmd' not found; boot the live ISO (INSTALL.md)"
   done
@@ -59,15 +59,10 @@ check_machine() {
   guix describe 2>/dev/null | grep -q nonguix \
     || die "this Guix lacks the nonguix channel; boot the live ISO (INSTALL.md)"
   [[ -d /sys/firmware/efi ]] || die "not booted in UEFI mode"
-  modprobe zfs
 }
 
 check_free() {
-  local pool
   ! mountpoint -q "$MNT" || die "$MNT is in use; restart, or run: $0 --resume"
-  for pool in "$POOL" "$STORAGE"; do
-    ! zpool list "$pool" &>/dev/null || die "a pool named '$pool' is already imported"
-  done
 }
 
 server_works() {
@@ -104,72 +99,136 @@ check_configuration() {
 
 # --- Disks -------------------------------------------------------------------
 
-# Create an encrypted pool, unlocked by $KEY_FILE.
-create_pool() { # name mountpoint vdev...
-  local name=$1 mountpoint=$2
-  shift 2
-  zpool create -f -o ashift=12 -o autotrim=on \
-    -O encryption=on -O keyformat=passphrase -O "keylocation=file://$KEY_FILE" \
-    -O compression=zstd -O atime=off -O xattr=sa -O acltype=posixacl \
-    -O "mountpoint=$mountpoint" -R "$MNT" \
-    "$name" "$@"
-  # Where the installed system finds the key.
-  zfs set keylocation=file:///etc/zfs/passphrase "$name"
+# Have the new system create a pool when it starts: see configuration.scm.  The
+# live ISO has no ZFS, because it is disputed whether a kernel with the ZFS module
+# may be distributed.  The new system builds the module itself.
+create_pool_later() { # name mountpoint owner dataset-or-empty vdev...
+  local name=$1 mountpoint=$2 owner=$3 dataset=$4 encryption='' device devices=()
+  shift 4
+  [[ -z $ENCRYPT ]] || encryption="-O encryption=on -O keyformat=passphrase \\
+  -O keylocation=file:///etc/zfs/passphrase"
+  for device in "$@"; do
+    [[ $device != /dev/* ]] || devices+=("$device")
+  done
+  cat > "$MNT/etc/zfs/create-$name" <<EOF
+# Written by install.sh.  The system runs this until it has worked once, and then
+# deletes it.
+set -e
+for device in ${devices[*]}; do
+  for second in 1 2 3 4 5 6 7 8 9 10; do
+    [ -e "\$device" ] || sleep 1
+  done
+done
+# These disks were empty: a pool on them is from an earlier try.
+zpool import -f -N ${devices[*]/#/-d } $name 2>/dev/null ||
+zpool create -f -o ashift=12 -o autotrim=on $encryption \\
+  -O compression=zstd -O atime=off -O xattr=sa -O acltype=posixacl \\
+  -O mountpoint=$mountpoint $name $*
+zfs load-key -r $name 2>/dev/null || true
+zfs mount -a
+chown $owner $mountpoint
+EOF
+  [[ -z $dataset ]] || cat >> "$MNT/etc/zfs/create-$name" <<EOF
+zfs list $name/$dataset >/dev/null 2>&1 || zfs create $name/$dataset
+EOF
 }
 
-# Erase and set up the disks in plan.sh, and mount them on $MNT.
+# The disk and the number of partition $1, as arguments for parted.
+partition_location() {
+  echo "/dev/$(lsblk -dnro PKNAME "$1") $(cat "/sys/class/block/$(basename "$1")/partition")"
+}
+
+# Name partition $1, for unfinished_partition.
+name_partition() { # partition name
+  local disk number
+  read -r disk number <<< "$(partition_location "$1")"
+  parted -s "$disk" name "$number" "$2"
+  settle
+}
+
+settle() {
+  udevadm settle 2>/dev/null || sleep 3
+}
+
+# Erase SYSTEM_DISK and set ESP, ROOT and HOME_PARTITION to its new partitions.
+partition_system_disk() {
+  local end=100% home=()
+  if [[ $HOME_ON == zfs ]]; then
+    end=$((ROOT_GIB + 1))GiB
+    home=(mkpart zfs "$end" 100%)
+  fi
+  parted -s "$SYSTEM_DISK" -- mklabel gpt \
+    mkpart ESP fat32 1MiB 1GiB set 1 esp on \
+    mkpart "$UNFINISHED" 1GiB "$end" "${home[@]}"
+  settle
+  ESP=$(partition "$SYSTEM_DISK" 1)
+  ROOT=$(partition "$SYSTEM_DISK" 2)
+  [[ $HOME_ON != zfs ]] || HOME_PARTITION=$(partition "$SYSTEM_DISK" 3)
+}
+
+# Set up the disks in plan.sh, erasing what it names, and mount them on $MNT.
 prepare_disks() { # directory with the answers
-  local work=$1 disk vdevs=() SYSTEM_DISK ROOT_GIB STORAGE_DISKS STORAGE_LAYOUT
+  local work=$1 disk device removable='#f' owner=0 vdevs=()
+  local SYSTEM_DISK ROOT_GIB ESP ROOT HOME_PARTITION ROOT_TYPE HOME_ON ENCRYPT
+  local STORAGE_DISKS STORAGE_LAYOUT
   # shellcheck source=/dev/null
   source "$work/plan.sh"
   KEY_FILE=$work/passphrase
 
   step "Preparing the disks"
   # Partitions first: old file systems in them could confuse the new system.
-  for disk in "$SYSTEM_DISK" "${STORAGE_DISKS[@]}"; do
+  for disk in $SYSTEM_DISK "${STORAGE_DISKS[@]}"; do
     lsblk -nro PATH "$disk" | tac | xargs wipefs -a
   done
-  parted -s "$SYSTEM_DISK" -- mklabel gpt \
-    mkpart ESP fat32 1MiB 1GiB set 1 esp on \
-    mkpart "$UNFINISHED" 1GiB "$((ROOT_GIB + 1))GiB" \
-    mkpart zfs "$((ROOT_GIB + 1))GiB" 100%
-  udevadm settle 2>/dev/null || sleep 3
+  if [[ -n $SYSTEM_DISK ]]; then
+    partition_system_disk
+    removable='#t'
+  else
+    # shellcheck disable=SC2086  # HOME_PARTITION may be empty
+    wipefs -a "$ROOT" $HOME_PARTITION
+    name_partition "$ROOT" "$UNFINISHED"
+  fi
+  [[ -b $ESP && -b $ROOT && ( $HOME_ON != zfs || -b $HOME_PARTITION ) ]] \
+    || die "partitions did not appear"
 
-  local esp luks zpart
-  esp=$(partition "$SYSTEM_DISK" 1)
-  luks=$(partition "$SYSTEM_DISK" 2)
-  zpart=$(partition "$SYSTEM_DISK" 3)
-  [[ -b $esp && -b $luks && -b $zpart ]] || die "partitions did not appear"
+  device=$ROOT
+  if [[ -n $ENCRYPT ]]; then
+    # GRUB can only unlock LUKS2 with PBKDF2 keys.  The second key is random, so
+    # it needs no slow derivation.
+    (umask 077; head -c 4096 /dev/urandom > "$work/key-file.bin")
+    cryptsetup luksFormat --batch-mode --type luks2 --pbkdf pbkdf2 \
+      --key-file "$KEY_FILE" "$ROOT"
+    cryptsetup luksAddKey --batch-mode --key-file "$KEY_FILE" \
+      --pbkdf pbkdf2 --pbkdf-force-iterations 1000 \
+      "$ROOT" "$work/key-file.bin"
+    cryptsetup open --type luks --allow-discards --key-file "$KEY_FILE" \
+      "$ROOT" "$MAPPED"
+    device=/dev/mapper/$MAPPED
+  fi
 
-  # GRUB can only unlock LUKS2 with PBKDF2 keys.  The second key is random, so
-  # it needs no slow derivation.
-  (umask 077; head -c 4096 /dev/urandom > "$work/key-file.bin")
-  cryptsetup luksFormat --batch-mode --type luks2 --pbkdf pbkdf2 \
-    --key-file "$KEY_FILE" "$luks"
-  cryptsetup luksAddKey --batch-mode --key-file "$KEY_FILE" \
-    --pbkdf pbkdf2 --pbkdf-force-iterations 1000 \
-    "$luks" "$work/key-file.bin"
-  cryptsetup open --type luks --allow-discards --key-file "$KEY_FILE" \
-    "$luks" "$MAPPED"
-
-  mkfs.fat -F 32 "$esp"
-  mkfs.ext4 -q -L root "/dev/mapper/$MAPPED"
-  mount "/dev/mapper/$MAPPED" "$MNT"
+  # Keep the files of other systems in an existing ESP.
+  [[ -z $SYSTEM_DISK && $(blkid -s TYPE -o value "$ESP") == vfat ]] \
+    || mkfs.fat -F 32 "$ESP"
+  "mkfs.$ROOT_TYPE" -q -L root "$device"
+  mount "$device" "$MNT"
   mkdir -p "$MNT/efi" "$MNT/etc/zfs"
-  mount "$esp" "$MNT/efi"
+  mount "$ESP" "$MNT/efi"
 
-  install -m 400 "$KEY_FILE" "$MNT/etc/zfs/passphrase"
-  (cd "$work" && echo key-file.bin | cpio --quiet -oH newc) > "$work/key-file.cpio"
-  install -m 000 "$work/key-file.cpio" "$MNT/key-file.cpio"
+  if [[ -n $ENCRYPT ]]; then
+    install -m 400 "$KEY_FILE" "$MNT/etc/zfs/passphrase"
+    (cd "$work" && echo key-file.bin | cpio --quiet -oH newc) > "$work/key-file.cpio"
+    install -m 000 "$work/key-file.cpio" "$MNT/key-file.cpio"
+  fi
 
-  create_pool "$POOL" /ssd "$(stable_name "$zpart")"
-  zfs create "$POOL/home"
+  if [[ $HOME_ON == zfs ]]; then
+    create_pool_later "$POOL" /ssd 0 home "$(stable_name "$HOME_PARTITION")"
+  fi
   if ((${#STORAGE_DISKS[@]} > 0)); then
     [[ $STORAGE_LAYOUT == none ]] || vdevs=("$STORAGE_LAYOUT")
     for disk in "${STORAGE_DISKS[@]}"; do vdevs+=("$(stable_name "$disk")"); done
-    create_pool "$STORAGE" /storage "${vdevs[@]}"
-    # The first user, who gets the first ID.
-    [[ $(wc -l < "$work/shadow") -lt 2 ]] || chown 1000 "$MNT/storage"
+    # The first user gets the first ID.
+    [[ $(wc -l < "$work/shadow") -lt 2 ]] || owner=1000
+    create_pool_later "$STORAGE" /storage "$owner" '' "${vdevs[@]}"
   fi
 
   # Keep a configured copy on the new system for later changes.
@@ -177,8 +236,13 @@ prepare_disks() { # directory with the answers
   cp "$work/settings.scm" "$MNT/etc/system-config/settings.scm"
   cat > "$MNT/etc/system-config/disks.scm" <<EOF
 ;; Written by install.sh, read by configuration.scm.
-((luks . "$(cryptsetup luksUUID "$luks")")
- (esp . "$(blkid -s UUID -o value "$esp")"))
+((luks . $([[ -z $ENCRYPT ]] && echo '#f' || echo "\"$(cryptsetup luksUUID "$ROOT")\""))
+ (root . "$(blkid -s UUID -o value "$device")")
+ (root-type . "$ROOT_TYPE")
+ (esp . "$(blkid -s UUID -o value "$ESP")")
+ (home-pool? . $([[ $HOME_ON == zfs ]] && echo '#t' || echo '#f'))
+ (storage-pool? . $( ((${#STORAGE_DISKS[@]} > 0)) && echo '#t' || echo '#f'))
+ (removable? . $removable))
 EOF
 
   # The first boot takes over the passwords in this file.
@@ -197,30 +261,29 @@ unfinished_partition() {
 
 # Mount the disks of an interrupted installation again.
 reopen_disks() {
-  local luks passphrase disk
+  local device passphrase esp
   ! mountpoint -q "$MNT" || return 0            # they are still mounted
-  luks=$(unfinished_partition)
-  [[ -n $luks ]] || die "found no interrupted installation"
-  disk=/dev/$(lsblk -dnro PKNAME "$luks")
-  if [[ ! -e /dev/mapper/$MAPPED ]]; then
-    read -rsp "Disk passphrase: " passphrase; echo
-    printf %s "$passphrase" | cryptsetup open --type luks --allow-discards \
-      --key-file - "$luks" "$MAPPED"
+  device=$(unfinished_partition)
+  [[ -n $device ]] || die "found no interrupted installation"
+  if cryptsetup isLuks "$device"; then
+    if [[ ! -e /dev/mapper/$MAPPED ]]; then
+      read -rsp "Disk passphrase: " passphrase; echo
+      printf %s "$passphrase" | cryptsetup open --type luks --allow-discards \
+        --key-file - "$device" "$MAPPED"
+    fi
+    device=/dev/mapper/$MAPPED
   fi
-  mount "/dev/mapper/$MAPPED" "$MNT"
-  mount "$(partition "$disk" 1)" "$MNT/efi"
+  mount "$device" "$MNT"
   [[ -e $MNT/etc/shadow && -e $MNT/etc/system-config/disks.scm ]] \
     || die "that installation stopped while preparing the disks; start again without --resume"
-  zpool import -f -N -R "$MNT" "$POOL"
-  # There may be no storage disks.
-  zpool import -f -N -R "$MNT" "$STORAGE" 2>/dev/null || true
-  zfs load-key -a -L "file://$MNT/etc/zfs/passphrase"
-  zfs mount -a
+  esp=$(sed -n 's/^ *(*(esp \. "\(.*\)").*/\1/p' "$MNT/etc/system-config/disks.scm")
+  mount "/dev/disk/by-uuid/$esp" "$MNT/efi"
 }
 
 release_disks() {
   sync
-  zpool export -a && umount -R "$MNT" && cryptsetup close "$MAPPED"
+  umount -R "$MNT" \
+    && { [[ ! -e /dev/mapper/$MAPPED ]] || cryptsetup close "$MAPPED"; }
 }
 
 # --- System ------------------------------------------------------------------
@@ -298,14 +361,9 @@ clean_up() {
 }
 
 finish() {
-  local luks
-  luks=$(cryptsetup status "$MAPPED" | awk '$1 == "device:" { print $2 }')
   rm -rf "$MNT/tmp/guix-inst"
-  # Export the pools, or the new system refuses to import them.
-  release_disks \
-    || die "installed, but could not release the disks. Boot this ISO again and run:
-  zpool import -f -N -a && zpool export -a"
-  parted -s "/dev/$(lsblk -dnro PKNAME "$luks")" name 2 "$FINISHED"
+  release_disks || die "installed, but could not release the disks; restart now"
+  name_partition "$(unfinished_partition)" "$FINISHED"
 
   cat <<EOF
 

@@ -4,8 +4,7 @@ The live ISO starts a guided installer. **It erases the disks you choose**, but
 only after you have answered everything, it has checked your settings and the
 download servers, and you have typed `erase`.
 
-1. **Get the live ISO.** It includes ZFS and this repository, in
-   `/etc/system-config`. On GitHub, open Actions > Build > Run workflow, and
+1. **Get the live ISO.** On GitHub, open Actions > Build > Run workflow, and
    download `live-iso` from the finished run. Or build it on a Guix machine:
    ```bash
    guix pull -C channels.scm
@@ -25,8 +24,9 @@ download servers, and you have typed `erase`.
    |-------|-------|
    | Keyboard | Choose this first: it applies to the passwords you type |
    | Network | Only needed for Wi-Fi, which the new system then uses too |
-   | Disks | One disk for the system and `/home`; optionally others for `/storage` |
-   | Disk passphrase | Unlocks all disks at every start. Always typed with the US layout |
+   | Disks | A whole disk, or existing partitions next to another system; optionally other disks for `/storage` |
+   | File systems | ext4 or Btrfs for the system; `/home` on its own ZFS pool or with the system |
+   | Encryption | One passphrase unlocks all disks at every start. Always typed with the US layout |
    | Host name | Name of the computer on the network |
    | Users | One or more, with passwords. Administrators can use `sudo` |
    | Root password | Off by default, because administrators do not need it |
@@ -49,6 +49,23 @@ The configuration is in `/etc/system-config`, with your answers in
 `settings.scm`. To change the desktop, the features or the packages, edit that
 file and run
 `sudo guix system reconfigure /etc/system-config/configuration.scm`.
+
+## Next to another system
+
+Choose Disks, then Keep. This needs an EFI boot partition, whose files are kept,
+and one free partition of at least 40 GiB, plus one for `/home` if it is on ZFS.
+To make them:
+
+1. In the other system, shrink its partition. In Windows, use Disk Management.
+2. In the installer, choose Disks, then Edit, and create the partitions in the
+   free space with `cfdisk`.
+
+At a start, choose the system in the boot menu of your computer's firmware.
+
+## Snapshots
+
+With the Snapshots feature, ZFS keeps hourly copies of `/home` for a week. Find
+old files in `/ssd/home/.zfs/snapshot/`.
 
 ## After an interruption
 
@@ -98,11 +115,16 @@ zpool import
 zpool status
 ```
 
-To open the disks from the live ISO:
+To open the system partition from the live ISO:
 
 ```bash
 cryptsetup open /dev/nvme0n1p2 cryptroot
 mount /dev/mapper/cryptroot /mnt
+```
+
+The live ISO has no ZFS. Use another live system that has it to open the pools:
+
+```bash
 zpool import -f -R /mnt ssd
 zfs load-key -L prompt ssd
 zfs mount -a

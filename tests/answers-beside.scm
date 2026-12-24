@@ -1,0 +1,18 @@
+;; Answers for the second installation in a virtual machine: into existing
+;; partitions, next to another system, without encryption and ZFS.
+((host-name . "testhost")
+ (timezone . "UTC")
+ (locale . "en_US.utf8")
+ (keyboard-layout "us")
+ (desktop . "i3")
+ (login-screen . "none")
+ (graphics . "mesa")
+ (audio . "pulseaudio")
+ (features "firewall")
+ (packages)
+ (users ((name . "alice") (comment . "") (admin? . #t))
+        ((name . "bob") (comment . "") (admin? . #f)))
+ (partitions (esp . "/dev/vda1") (root . "/dev/vda3") (home . #f))
+ (root-type . "btrfs")
+ (home . "root")
+ (encryption? . #f))

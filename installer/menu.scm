@@ -40,6 +40,9 @@
 (define minimum-root-size 40)           ;GiB
 (define minimum-home-size 10)           ;GiB, on the system disk
 
+;; The offline ISO has this file.
+(define offline? (file-exists? "/etc/system-config-offline"))
+
 (define answers
   '((host-name . "guix-desktop")
     (timezone . "UTC")
@@ -52,8 +55,13 @@
     (features "firewall" "zram" "fonts" "gaming")
     (packages)
     (users)                             ;alists: name, comment, admin?
-    (system-disk . #f)
-    (root-size . 150)                   ;GiB
+    (system-disk . #f)                  ;disk to erase, or #f with partitions
+    (root-size . 150)                   ;GiB, on the system disk
+    ;; Existing partitions to use instead: alist of esp, root and home (or #f).
+    (partitions . #f)
+    (root-type . "ext4")                ;or "btrfs"
+    (home . "zfs")                      ;own ZFS pool, or "root": with the system
+    (encryption? . #t)
     (storage-disks)
     (storage-layout . #f)))             ;"mirror", "raidz1", "raidz2" or "none"
 
@@ -99,6 +107,14 @@
     ("qtile" . "tiling window manager, X11")
     ("openbox" . "stacking window manager, X11")))
 
+(define %root-types
+  '(("ext4" . "simple and well tested")
+    ("btrfs" . "compresses files")))
+
+(define %homes
+  '(("zfs" . "own ZFS pool: compression, checksums and snapshots")
+    ("root" . "in the system partition, without ZFS")))
+
 (define %login-screens
   '(("none" . "log in as text, then start the desktop by hand")
     ("gdm" . "from GNOME")
@@ -123,7 +139,8 @@
     ("bluetooth" . "Bluetooth devices")
     ("printing" . "printers")
     ("power" . "power profiles, mostly for laptops")
-    ("ssh" . "remote login with SSH")))
+    ("ssh" . "remote login with SSH")
+    ("snapshots" . "hourly copies of /home for a week; needs ZFS for /home")))
 
 (define (known-package? name)
   (call-with-values (lambda () (package-name->name+version name))
@@ -183,7 +200,11 @@
   (define disks (list-disks))
   (define (known-disk? path)
     (and=> (find-disk disks path) disk-path))
-  (define system (answer 'system-disk))
+  (define partitions (answer 'partitions))
+  (define system
+    (if partitions
+        (and=> (disk-of-partition disks (assq-ref partitions 'root)) disk-path)
+        (answer 'system-disk)))
   (define storage (answer 'storage-disks))
   (define users (answer 'users))
 
@@ -204,7 +225,11 @@
     ((or (< (length storage) 2)
          (assoc (answer 'storage-layout) (storage-layouts (length storage))))
      "Choose how to combine the storage disks.")
-    ((valid-passphrase? (credential 'disk-passphrase))
+    ((assoc (answer 'root-type) %root-types)
+     "The file system of the system is not known.")
+    ((assoc (answer 'home) %homes) "The place for /home is not known.")
+    ((or (not (answer 'encryption?))
+         (valid-passphrase? (credential 'disk-passphrase)))
      "Set the disk passphrase.")
     ((valid-host-name? (answer 'host-name)) "The host name is not valid.")
     ((member (answer 'timezone) (timezones)) "The time zone is not known.")
@@ -233,9 +258,16 @@
     ((or (valid-hash? (credential 'root-password))
          (any user-admin? users))
      "Add a user who is an administrator, or set a root password."))
+   (if partitions (partition-problems disks partitions) '())
    (let ((disk (find-disk disks system))
          (size (answer 'root-size)))
-     (cond ((not disk) '())
+     (cond ((or partitions (not disk)) '())
+           ;; The system partition fills the disk.
+           ((string=? (answer 'home) "root")
+            (if (< (disk-gib disk) (+ minimum-root-size 1))
+                (list (format #f "The system disk needs at least ~a GiB."
+                              (+ minimum-root-size 1)))
+                '()))
            ((not (and (integer? size) (>= size minimum-root-size)))
             (list (format #f "The system partition needs at least ~a GiB."
                           minimum-root-size)))
@@ -243,6 +275,40 @@
             (list (format #f "The system partition leaves less than ~a GiB ~
 for /home." minimum-home-size)))
            (else '())))))
+
+
+(define (partition-problems disks partitions)
+  "Return the problems with the chosen PARTITIONS."
+  (define (find-partition key)
+    (let ((path (assq-ref partitions key)))
+      (and=> (disk-of-partition disks path)
+             (lambda (disk)
+               (find (lambda (partition) (equal? path (disk-path partition)))
+                     (children disk))))))
+  (let ((esp (find-partition 'esp)) (root (find-partition 'root))
+        (home (find-partition 'home)))
+    (cond
+     ((not (and esp root (or home (string=? (answer 'home) "root"))))
+      (list "A chosen partition is missing or in use."))
+     ((not (= (length (delete-duplicates (filter identity
+                                                 (list esp root home))))
+              (length (filter identity (list esp root home)))))
+      (list "A partition is chosen twice."))
+     ((not (esp? esp)) (list "The boot partition is not an EFI partition."))
+     ((< (disk-gib root) minimum-root-size)
+      (list (format #f "The system partition needs at least ~a GiB."
+                    minimum-root-size)))
+     ((not (string=? "gpt" (field root "pttype")))
+      (list "The disk with the system partition needs a GPT partition table."))
+     ;; Storage disks are erased completely.
+     ((any (lambda (partition)
+             (member (disk-path (disk-of-partition disks (disk-path partition)))
+                     (filter-map (lambda (path)
+                                   (and=> (find-disk disks path) disk-path))
+                                 (answer 'storage-disks))))
+           (filter identity (list esp root home)))
+      (list "A storage disk holds one of the chosen partitions."))
+     (else '()))))
 
 
 ;;;
@@ -278,7 +344,8 @@ disks in use."
         (any in-use? (children device))))
   (define output
     (command-output "lsblk" "--json" "--bytes" "--output"
-                    "PATH,SIZE,MODEL,TYPE,RO,FSTYPE,LABEL,MOUNTPOINTS"))
+                    "PATH,SIZE,MODEL,TYPE,RO,FSTYPE,LABEL,\
+PARTTYPE,PTTYPE,MOUNTPOINTS"))
   (filter (lambda (disk)
             (and (string=? (field disk "type") "disk")
                  (not (eq? #t (assoc-ref disk "ro")))
@@ -292,6 +359,17 @@ disks in use."
   (and (string? path)
        (let ((path (or (false-if-exception (canonicalize-path path)) path)))
          (find (lambda (disk) (string=? (disk-path disk) path)) disks))))
+
+(define (disk-of-partition disks path)
+  "Return the disk among DISKS that has the partition PATH."
+  (find (lambda (disk)
+          (any (lambda (partition) (equal? path (disk-path partition)))
+               (children disk)))
+        disks))
+
+(define (esp? partition)
+  (string-ci=? (field partition "parttype")
+               "c12a7328-f81f-11d2-ba4b-00a0c93ec93b"))
 
 (define (disk-description disk)
   (define contents
@@ -592,63 +670,152 @@ of (name hexadecimal-name security)."
                     (message "Network" "Could not connect.  Check the password \
 and try again.")))))))
 
-(define (configure-disks)
+(define (disk-items disks)
+  (map (lambda (disk) (cons (disk-path disk) (disk-description disk))) disks))
+
+(define (choose-storage disks)
+  "Ask for the storage disks among DISKS and how to combine them.  Return #t
+unless the user goes back."
+  (let* ((storage (if (null? disks)
+                      '()
+                      (choose-several
+                       "Disks"
+                       "Other disks to use for storage, mounted on /storage.  \
+THEY WILL BE ERASED TOO.  Press Space to select a disk, or select none to leave \
+them alone."
+                       (disk-items disks) (answer 'storage-disks))))
+         (layout (and storage
+                      (match (storage-layouts (length storage))
+                        (() 'not-needed)
+                        (layouts
+                         (choose "Disks" "How to combine the storage disks:"
+                                 layouts
+                                 #:default (answer 'storage-layout)))))))
+    (and layout
+         (begin
+           (answer! 'storage-disks storage)
+           (answer! 'storage-layout (and (string? layout) layout))
+           #t))))
+
+(define (configure-whole-disk)
   (define disks (list-disks))
-  (define (items disks)
-    (map (lambda (disk) (cons (disk-path disk) (disk-description disk))) disks))
+  (define zfs-home? (string=? (answer 'home) "zfs"))
+  (define needed
+    (+ minimum-root-size 1 (if zfs-home? minimum-home-size 0)))
   (define (choose-root-size disk)
     (define largest (- (disk-gib disk) 1 minimum-home-size))
-    (ask-until "Disks"
-               (format #f "Size of the system partition in GiB.  The rest of ~a \
-is for /home.\n\nBetween ~a and ~a:" (disk-path disk) minimum-root-size largest)
-               (number->string (min (answer 'root-size) largest))
-               (lambda (value)
-                 (and=> (string->number value)
-                        (lambda (size)
-                          (and (exact-integer? size)
-                               (<= minimum-root-size size largest)))))
-               "Enter a whole number within the limits."))
-  (define (choose-layout count)
-    (match (storage-layouts count)
-      (() 'not-needed)
-      (layouts
-       (choose "Disks" "How to combine the storage disks:" layouts
-               #:default (answer 'storage-layout)))))
+    (and=> (ask-until "Disks"
+                      (format #f "Size of the system partition in GiB.  The \
+rest of ~a is for /home.\n\nBetween ~a and ~a:"
+                              (disk-path disk) minimum-root-size largest)
+                      (number->string (min (answer 'root-size) largest))
+                      (lambda (value)
+                        (and=> (string->number value)
+                               (lambda (size)
+                                 (and (exact-integer? size)
+                                      (<= minimum-root-size size largest)))))
+                      "Enter a whole number within the limits.")
+           string->number))
 
-  (if (null? disks)
+  (let* ((path (choose "Disks"
+                       "Disk for the system and /home.  EVERYTHING ON IT WILL \
+BE ERASED, but only after you confirm at the end."
+                       (disk-items disks) #:default (answer 'system-disk)))
+         (disk (find-disk disks path)))
+    (cond
+     ((not disk) #f)
+     ((< (disk-gib disk) needed)
+      (message "Disks" (format #f "~a is too small: the system needs ~a GiB."
+                               path needed)))
+     (else
+      (let ((size (if zfs-home? (choose-root-size disk) (answer 'root-size))))
+        (when (and size (choose-storage (delete disk disks)))
+          (answer! 'system-disk path)
+          (answer! 'partitions #f)
+          (answer! 'root-size size)))))))
+
+(define (configure-partitions)
+  (define disks (list-disks))
+  (define partitions (append-map children disks))
+  (define (choose-partition text key candidates)
+    (if (null? candidates)
+        (begin (message "Disks" (string-append text "\n\nThere is none.  Create \
+one first: choose Edit in the Disks menu."))
+               #f)
+        (choose "Disks" text (disk-items candidates)
+                #:default (and=> (answer 'partitions) (cut assq-ref <> key)))))
+  (define (without paths)
+    (remove (lambda (partition) (member (disk-path partition) paths))
+            (remove esp? partitions)))
+
+  (let* ((esp (choose-partition "EFI boot partition.  Its files are kept, so \
+other systems still start:" 'esp (filter esp? partitions)))
+         (root (and esp
+                    (choose-partition
+                     (format #f "Partition for the system, at least ~a GiB.  IT \
+WILL BE ERASED:" minimum-root-size)
+                     'root
+                     (filter (lambda (partition)
+                               (>= (disk-gib partition) minimum-root-size))
+                             (without '())))))
+         (home (cond ((not root) #f)
+                     ((string=? (answer 'home) "root") 'none)
+                     (else (choose-partition
+                            "Partition for /home, on ZFS.  IT WILL BE ERASED:"
+                            'home (without (list root)))))))
+    (when home
+      (let ((used (map (lambda (path) (disk-of-partition disks path))
+                       (filter string? (list esp root home)))))
+        (when (choose-storage (remove (cut memq <> used) disks))
+          (answer! 'system-disk #f)
+          (answer! 'partitions
+                   `((esp . ,esp) (root . ,root)
+                     (home . ,(and (string? home) home)))))))))
+
+(define (edit-partitions)
+  (match (choose "Disks" "Disk to edit.  The editor changes the disk as soon as \
+you choose Write in it.  To make room, first shrink the other system's partition \
+from that system." (disk-items (list-disks)))
+    (#f #f)
+    (path (system* "cfdisk" path)
+          (system "udevadm settle 2>/dev/null"))))
+
+(define (configure-disks)
+  (if (null? (list-disks))
       (message "Disks" "Found no disk that is free to use.")
-      (let*-values
-          (((path) (choose "Disks"
-                           "Disk for the system and /home.  EVERYTHING ON IT \
-WILL BE ERASED, but only after you confirm at the end."
-                           (items disks)
-                           #:default (answer 'system-disk)))
-           ((disk) (find-disk disks path)))
-        (cond
-         ((not disk) #f)
-         ((< (disk-gib disk) (+ minimum-root-size 1 minimum-home-size))
-          (message "Disks" (format #f "~a is too small: the system needs ~a GiB."
-                                   path (+ minimum-root-size 1
-                                           minimum-home-size)))
-          (configure-disks))
-         (else
-          (let* ((size (choose-root-size disk))
-                 (others (delete disk disks))
-                 (storage (and size
-                               (if (null? others)
-                                   '()
-                                   (choose-several
-                                    "Disks"
-                                    "Other disks to use for storage, mounted on \
-/storage.  THEY WILL BE ERASED TOO.  Press Space to select a disk, or select \
-none to leave them alone."
-                                    (items others) (answer 'storage-disks)))))
-                 (layout (and storage (choose-layout (length storage)))))
-            (when layout
-              (answer! 'system-disk path)
-              (answer! 'root-size (string->number size))
-              (answer! 'storage-disks storage)
-              (answer! 'storage-layout (and (string? layout) layout)))))))))
+      (match (choose "Disks" "How to use the disks:"
+                     '(("Erase" . "use a whole disk")
+                       ("Keep" . "use existing partitions, next to other systems")
+                       ("Edit" . "create or delete partitions with cfdisk"))
+                     #:default (and (answer 'partitions) "Keep"))
+        (#f #f)
+        ("Erase" (configure-whole-disk))
+        ("Keep" (configure-partitions))
+        ("Edit" (edit-partitions) (configure-disks)))))
+
+(define (configure-file-systems)
+  (let* ((type (choose "File systems" "File system of the system:" %root-types
+                       #:default (answer 'root-type)))
+         (home (and type
+                    (choose "File systems" "Where to put /home:" %homes
+                            #:default (answer 'home)))))
+    (when home
+      (answer! 'root-type type)
+      (unless (string=? home (answer 'home))
+        (answer! 'home home)
+        ;; The choice of partitions depends on this.
+        (when (answer 'partitions)
+          (answer! 'partitions #f)
+          (message "File systems" "Choose the partitions under Disks again."))))))
+
+(define (configure-encryption)
+  (match (choose "Encryption" "Encrypt the disks?"
+                 '(("Encrypt" . "ask for a passphrase at every start")
+                   ("None" . "anyone with the disks can read your files"))
+                 #:default (if (answer 'encryption?) "Encrypt" "None"))
+    (#f #f)
+    ("Encrypt" (answer! 'encryption? #t) (configure-passphrase))
+    ("None" (answer! 'encryption? #f) (credential! 'disk-passphrase #f))))
 
 (define (configure-passphrase)
   ;; GRUB always uses the US layout, so use it here too: the same keys then give
@@ -998,6 +1165,8 @@ has the stick")
   (define (output name) (string-append directory "/" name))
   (define disks (list-disks))
   (define (path disk) (disk-path (find-disk disks disk)))
+  (define (partition key)
+    (or (and=> (answer 'partitions) (cut assq-ref <> key)) ""))
 
   ;; What configuration.scm reads.  It needs no disks: see disks.scm.
   (write-alist (output "settings.scm") #o644
@@ -1010,15 +1179,24 @@ has the stick")
                        answers))
   (write-file (output "plan.sh") #o600
               (lambda (port)
+                ;; Either the disk or the partitions are empty.
                 (format port "SYSTEM_DISK=~a~%ROOT_GIB=~a~%"
-                        (path (answer 'system-disk)) (answer 'root-size))
+                        (if (answer 'partitions)
+                            ""
+                            (path (answer 'system-disk)))
+                        (answer 'root-size))
+                (format port "ESP=~a~%ROOT=~a~%HOME_PARTITION=~a~%"
+                        (partition 'esp) (partition 'root) (partition 'home))
+                (format port "ROOT_TYPE=~a~%HOME_ON=~a~%ENCRYPT=~a~%"
+                        (answer 'root-type) (answer 'home)
+                        (if (answer 'encryption?) "yes" ""))
                 (format port "STORAGE_DISKS=(~{~a~^ ~})~%STORAGE_LAYOUT=~a~%"
                         (map path (answer 'storage-disks))
                         (if (> (length (answer 'storage-disks)) 1)
                             (answer 'storage-layout)
                             "none"))))
   (write-file (output "passphrase") #o400
-              (cut display (credential 'disk-passphrase) <>))
+              (cut display (or (credential 'disk-passphrase) "") <>))
   (write-file (output "shadow") #o600
               (lambda (port)
                 (define today (quotient (current-time) 86400))
@@ -1047,11 +1225,18 @@ has the stick")
   (define disks (list-disks))
   (define (disk-line path)
     (string-append "  " path "  " (disk-description (find-disk disks path))))
+  (define partitions (answer 'partitions))
   (string-append
-   "These disks will be ERASED:\n"
-   (string-join (map disk-line (cons (answer 'system-disk)
-                                     (answer 'storage-disks)))
-                "\n")
+   "These will be ERASED:\n"
+   (string-join
+    (append (if partitions
+                (filter-map (lambda (key)
+                              (and=> (assq-ref partitions key)
+                                     (cut string-append "  partition " <>)))
+                            '(root home))
+                (list (disk-line (answer 'system-disk))))
+            (map disk-line (answer 'storage-disks)))
+    "\n")
    (format #f "\n\nHost name: ~a\nUsers: ~a\nDesktop: ~a\nTime zone: ~a\nLanguage: ~a\n~
 Keyboard: ~a\n"
            (answer 'host-name)
@@ -1061,13 +1246,17 @@ Keyboard: ~a\n"
            (answer 'desktop)
            (answer 'timezone) (answer 'locale)
            (string-join (answer 'keyboard-layout) " "))
-   "\nALL DATA ON THESE DISKS WILL BE LOST.\nType `erase' to install:"))
+   "\nALL DATA ON THEM WILL BE LOST.\nType `erase' to install:"))
 
 (define (disks-text)
-  (match (answer 'system-disk)
+  (match (or (and=> (answer 'partitions) (cut assq-ref <> 'root))
+             (answer 'system-disk))
     (#f "NOT CHOSEN")
     (disk
-     (format #f "~a, ~a GiB for the system~a" disk (answer 'root-size)
+     (format #f "~a~a~a" disk
+             (if (or (answer 'partitions) (string=? (answer 'home) "root"))
+                 ""
+                 (format #f ", ~a GiB for the system" (answer 'root-size)))
              (match (answer 'storage-disks)
                (() "")
                ((one) (string-append "; storage: " one))
@@ -1080,13 +1269,23 @@ Keyboard: ~a\n"
     (define choice
       (choose "Install Guix System"
               "Nothing is erased until you choose Install and confirm."
+              ;; The offline ISO cannot download other packages.
+              (remove (match-lambda
+                        ((name . _)
+                         (and offline? (member name '("Network" "Packages")))))
               `(("Keyboard" . ,(string-join (answer 'keyboard-layout) " "))
                 ("Network" . ,(cond ((credential 'wifi) => car)
                                     ((online?) "connected")
                                     (else "OFFLINE")))
                 ("Disks" . ,(disks-text))
-                ("Disk passphrase" . ,(if (credential 'disk-passphrase)
-                                          "set" "NOT SET"))
+                ("File systems" . ,(string-append
+                                    (answer 'root-type)
+                                    (if (string=? (answer 'home) "zfs")
+                                        ", ZFS for /home" "")))
+                ("Encryption" . ,(cond ((not (answer 'encryption?)) "none")
+                                       ((credential 'disk-passphrase)
+                                        "passphrase set")
+                                       (else "PASSPHRASE NOT SET")))
                 ("Host name" . ,(answer 'host-name))
                 ("Users" . ,(match (map user-name (answer 'users))
                               (() "NONE")
@@ -1106,7 +1305,7 @@ Keyboard: ~a\n"
                 ("Time zone" . ,(answer 'timezone))
                 ("Language" . ,(answer 'locale))
                 ("Answers" . "save to a USB stick, or load")
-                ("Install" . "check everything, then install"))
+                ("Install" . "check everything, then install")))
               #:default last #:cancel "Quit"))
     (match choice
       (#f (if (confirm "Quit" "Quit the installer?  Nothing has been changed.")
@@ -1127,7 +1326,8 @@ Keyboard: ~a\n"
           ("Keyboard" configure-keyboard)
           ("Network" configure-network)
           ("Disks" configure-disks)
-          ("Disk passphrase" configure-passphrase)
+          ("File systems" configure-file-systems)
+          ("Encryption" configure-encryption)
           ("Host name" configure-host-name)
           ("Users" configure-users)
           ("Root password" configure-root-password)

@@ -25,12 +25,15 @@ GNU Guix System and Guix Home configuration for a gaming desktop.
 | `home.scm` | Programs, PipeWire and `~/.xinitrc` of every user |
 | `install.sh` | Installer, started by the live ISO |
 | `installer/` | Its menu and the lists that the menu offers |
-| `live.scm` | Live installer ISO with ZFS, the pinned Guix and this repository built in |
+| `live.scm` | Live installer ISO with the pinned Guix and this repository built in |
 | `deploy.scm` | Optional `guix deploy` to a remote machine |
 | `.github/` | Workflow that builds the configurations on GitHub Actions |
 | `tests/` | Checks of the installer, including an install in a virtual machine |
 
 ## Disk layout
+
+This is the default. The installer can also use existing partitions, Btrfs instead
+of ext4, `/home` without ZFS, and no encryption.
 
 | Where | File system | Contents |
 |-------|-------------|----------|
@@ -91,13 +94,13 @@ live ISO is skipped unless `live.scm`, `installer/data.scm`, `channels.scm` or
 summary on the page of each run shows the results, downloads and versions.
 
 When started by hand, the workflow saves the live ISO as `live-iso` on the run
-page for 3 days. The ISO contains a ZFS kernel module, and it is disputed
-whether the licenses of ZFS and Linux allow distributing one, so do not publish
-the ISO elsewhere without checking this.
+page for 3 days. The ISO contains no ZFS module and no NVIDIA driver, because of
+their licenses: the installer downloads the sources and the driver, and the new
+system creates its ZFS pools when it first starts.
 
 When started by hand with `install-test`, the workflow also runs `install.sh` in
-a virtual machine, cuts the power halfway, continues, and boots the result
-(`tests/install-vm.py`).
+a virtual machine, cuts the power halfway, continues, and boots the result. It
+then installs next to another system (`tests/install-vm.py`).
 
 ## Known limitations
 
@@ -118,12 +121,8 @@ Before the first real install:
 - [x] Run `install.sh` from the ISO in a UEFI virtual machine
 - [x] Confirm that the installed system asks for the passphrase once, mounts
       `/home` and `/storage`, and boots
-- [ ] On real hardware, confirm that `startx` works with the NVIDIA driver and
-      that Steam starts
-
-Improvements:
-
-- [ ] Let the installer keep existing partitions
+- [ ] On real hardware, confirm that the desktop works with the NVIDIA driver, and
+      that Steam and Wi-Fi work
 
 ## License
 

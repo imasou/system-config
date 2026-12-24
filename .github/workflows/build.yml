@@ -189,8 +189,8 @@ jobs:
         with:
           name: install-test
           path: |
-            vm/*.log
-            vm/*.png
+            vm/*/*.log
+            vm/*/*.png
       - name: Show the last build logs
         if: failure()
         run: |
