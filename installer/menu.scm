@@ -153,6 +153,8 @@
 ;;; Checks, shared by the menu and the files.
 ;;;
 
+;; Only for names in ASCII.  Ranges such as [a-z] depend on the language, so the
+;; characters are checked as well.
 (define (matches? pattern value)
   (and (string? value) (regexp-match? (string-match pattern value))))
 
@@ -175,7 +177,9 @@
 
 (define (valid-passphrase? passphrase)
   ;; GRUB reads the passphrase with the US layout.
-  (matches? "^[ -~]{8,}$" passphrase))
+  (and (string? passphrase)
+       (>= (string-length passphrase) 8)
+       (string-every (ucs-range->char-set 32 127) passphrase)))
 
 (define (valid-hash? hash)
   (matches? "^\\$[A-Za-z0-9./$]+$" hash))

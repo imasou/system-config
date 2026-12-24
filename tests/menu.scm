@@ -10,6 +10,8 @@
              (srfi srfi-64))
 
 (setenv "INSTALLER_TEST" "1")
+;; As on the live ISO: the language changes the meaning of ranges in regexps.
+(setlocale LC_ALL "en_US.utf8")
 (primitive-load "installer/menu.scm")
 
 (define (disk path gib . rest)
@@ -46,6 +48,18 @@
 (test-begin "menu")
 
 (test-equal "files of answers are complete" '() (with-state (problems)))
+
+(for-each
+ (lambda (passphrase)
+   (test-equal (format #f "passphrase ~s is refused" passphrase) 1
+     (with-state (credential! 'disk-passphrase passphrase)
+                 (length (problems)))))
+ '(#f "short" "Zürich 1234" "tab\there-too"))
+(for-each
+ (lambda (passphrase)
+   (test-equal (format #f "passphrase ~s is accepted" passphrase) '()
+     (with-state (credential! 'disk-passphrase passphrase) (problems))))
+ '("correct horse" "~!@#$%^&*()_+{}|" "UPPER lower 09 []\\"))
 
 (test-assert "a search finds the exact name first"
   (string=? "htop" (car (first (search-packages "htop")))))

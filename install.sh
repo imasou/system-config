@@ -56,7 +56,7 @@ check_machine() {
     command -v "$cmd" >/dev/null || die "'$cmd' not found; boot the live ISO (INSTALL.md)"
   done
   # Without its channels, Guix would have to download them, which often fails.
-  guix describe 2>/dev/null | grep -q nonguix \
+  [[ $(guix describe 2>/dev/null) == *nonguix* ]] \
     || die "this Guix lacks the nonguix channel; boot the live ISO (INSTALL.md)"
   [[ -d /sys/firmware/efi ]] || die "not booted in UEFI mode"
 }
