@@ -36,6 +36,9 @@
 
 (test-equal "files of answers are complete" '() (with-state (problems)))
 
+(test-assert "a search finds the exact name first"
+  (string=? "htop" (car (first (search-packages "htop")))))
+
 (test-assert "nothing is chosen at first" (>= (length (problems)) 3))
 
 (for-each
@@ -43,9 +46,11 @@
    (test-equal (format #f "one problem with ~a = ~s" key value)
      1 (with-state (answer! key value) (length (problems)))))
  '(system-disk root-size root-size storage-disks storage-disks storage-layout
-   storage-layout host-name timezone locale keyboard-layout users)
+   storage-layout host-name timezone locale keyboard-layout users desktop
+   login-screen graphics audio features packages)
  '("/dev/sdz" 39 95 ("/dev/vdb" "/dev/vdb") ("/dev/sdz" "/dev/vdc") #f
-   "raidz1" "-x" "Mars/Base" "de_DE" ("us" "nope") ()))
+   "raidz1" "-x" "Mars/Base" "de_DE" ("us" "nope") () "windows"
+   "xdm" #f "oss" ("firewall" "nope") ("htop" "no-such-package")))
 
 (test-equal "a user without a password" 1
   (with-state (credential! 'user-passwords '()) (length (problems))))

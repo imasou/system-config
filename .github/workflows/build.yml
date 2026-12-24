@@ -148,7 +148,7 @@ jobs:
           export INSTALLER_DATA
           guix repl -- tests/menu.scm
       - name: Fill in example settings
-        if: matrix.name == 'system'         # the ISO ships without them
+        if: matrix.name != 'live ISO'       # which ships without them
         run: cp examples/settings.scm examples/disks.scm .
       - name: Build
         run: guix ${{ matrix.command }} --verbosity=1

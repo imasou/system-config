@@ -30,20 +30,24 @@ download servers, and you have typed `erase`.
    | Host name | Name of the computer on the network |
    | Users | One or more, with passwords. Administrators can use `sudo` |
    | Root password | Off by default, because administrators do not need it |
+   | Desktop | A desktop environment, a window manager, or none |
+   | Login screen | With `none`, log in as text and start the desktop by hand |
+   | Graphics | Chosen from your hardware; change it if you like |
+   | Audio | PipeWire, PulseAudio or none |
+   | Features | Gaming programs, fonts, firewall, compressed swap, Bluetooth, printing and so on |
+   | Packages | Search all packages of Guix and nonguix, and add some |
    | Time zone, Language | Of the new system |
    | Answers | Saves your answers to a USB stick, or loads them |
 4. **Choose Install.** It takes 20 minutes or more. If a download fails, the
    installer tries again by itself, and then lets you retry, open a shell or
    quit.
-5. **Restart**, enter the disk passphrase, and log in as your user. Then add your
-   programs and start the desktop:
-   ```bash
-   guix home reconfigure /etc/system-config/home.scm
-   startx
-   ```
+5. **Restart**, enter the disk passphrase, and log in as your user. Without a
+   login screen, start an X11 desktop with `startx`, and a Wayland one by its
+   name, for example `sway`.
 
 The configuration is in `/etc/system-config`, with your answers in
-`settings.scm`. After changing it, run
+`settings.scm`. To change the desktop, the features or the packages, edit that
+file and run
 `sudo guix system reconfigure /etc/system-config/configuration.scm`.
 
 ## After an interruption

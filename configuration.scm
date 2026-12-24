@@ -1,8 +1,8 @@
 ;;; SPDX-License-Identifier: GPL-3.0-or-later
 ;;;
 ;;; Guix System configuration for a desktop: encrypted ext4 root, encrypted
-;;; ZFS for /home and any other disks, proprietary NVIDIA driver, X11 started
-;;; from a tty with `startx'.
+;;; ZFS for /home and any other disks, and the desktop, graphics driver and
+;;; services chosen in settings.scm.
 ;;;
 ;;; Needs the channels in channels.scm (see README.md), and two files that the
 ;;; installer writes: settings.scm and disks.scm.  There are examples of both in
@@ -10,6 +10,13 @@
 
 (use-modules (gnu)
              (gnu packages file-systems)        ;zfs
+             (gnu services cups)
+             (gnu services guix)                ;guix-home-service-type
+             (gnu services lightdm)
+             (gnu services linux)               ;zram-device-service-type
+             (gnu services networking)          ;nftables-service-type
+             (gnu services pm)                  ;power-profiles-daemon
+             (gnu services sddm)
              (gnu services shepherd)
              (gnu services xorg)                ;startx-command-service-type
              (nongnu packages linux)            ;linux-lts, linux-firmware
@@ -18,8 +25,10 @@
              (nonguix channels)                 ;%nonguix-keys, %nonguix-substitute-urls
              (nonguix transformations)          ;nonguix-transformation-nvidia
              ((guix describe) #:select (current-profile))
-             ((guix utils) #:select (current-source-directory)))
-(use-service-modules desktop)
+             ((guix utils) #:select (current-source-directory))
+             (ice-9 match)
+             (srfi srfi-1))
+(use-service-modules desktop sound ssh)
 
 (define (read-file name)
   "Return the alist in the file NAME of this directory."
@@ -28,6 +37,17 @@
 
 (define %settings (read-file "settings.scm"))
 (define %disks (read-file "disks.scm"))
+
+(define* (setting key #:optional default)
+  (match (assq key %settings)
+    ((_ . value) value)
+    (#f default)))
+
+(define nvidia?
+  (->bool (member (setting 'graphics) '("nvidia" "nvidia-open"))))
+
+(define (feature? name)
+  (member name (setting 'features '())))
 
 (define %keyboard-layout
   (apply keyboard-layout (assq-ref %settings 'keyboard-layout)))
@@ -61,6 +81,105 @@ if [ ! -e \"$HOME/.config/guix/current\" ]; then
 fi
 "))))
         '())))
+
+;; The desktops that settings.scm can name: the service of a desktop environment,
+;; or the packages of a window manager.
+(define %desktops
+  `(("none")
+    ("gnome" ,(service gnome-desktop-service-type))
+    ("plasma" ,(service plasma-desktop-service-type))
+    ("xfce" ,(service xfce-desktop-service-type))
+    ("mate" ,(service mate-desktop-service-type))
+    ("lxqt" ,(service lxqt-desktop-service-type))
+    ("enlightenment" ,(service enlightenment-desktop-service-type))
+    ("sway" "sway" "foot" "fuzzel" "waybar" "xdg-desktop-portal-wlr")
+    ("hyprland" "hyprland" "kitty" "fuzzel" "waybar")
+    ("niri" "niri" "alacritty" "fuzzel" "waybar")
+    ("river" "river" "foot" "fuzzel" "waybar" "xdg-desktop-portal-wlr")
+    ("labwc" "labwc" "foot" "fuzzel" "waybar" "xdg-desktop-portal-wlr")
+    ("i3" "i3-wm" "i3status" "dmenu" "alacritty")
+    ("awesome" "awesome" "dmenu" "alacritty")
+    ("bspwm" "bspwm" "sxhkd" "dmenu" "alacritty")
+    ("openbox" "openbox" "dmenu" "alacritty")
+    ("qtile" "qtile" "dmenu" "alacritty")))
+
+(define %desktop
+  (or (assoc-ref %desktops (setting 'desktop "none"))
+      (error "unknown desktop in settings.scm:" (setting 'desktop))))
+
+(define desktop-services (filter service? %desktop))
+(define desktop-packages
+  (map specification->package (filter string? %desktop)))
+
+(define %xorg
+  (xorg-configuration
+    (keyboard-layout %keyboard-layout)))
+
+(define %login-screen (setting 'login-screen "none"))
+
+(define login-screen-services
+  (match %login-screen
+    ("none" (list (service startx-command-service-type
+                           (if nvidia?
+                               (xorg-configuration
+                                 (inherit %xorg)
+                                 (modules (cons nvda %default-xorg-modules)))
+                               %xorg))))
+    ("gdm" (list (service gdm-service-type
+                          (gdm-configuration (xorg-configuration %xorg)))))
+    ("sddm" (list (service sddm-service-type
+                           (sddm-configuration (xorg-configuration %xorg)))))
+    ("lightdm" (list (service lightdm-service-type
+                              (lightdm-configuration
+                                (xorg-configuration %xorg)))))))
+
+(define login-screen-service-type
+  (match %login-screen
+    ("none" #f)
+    ("gdm" gdm-service-type)
+    ("sddm" sddm-service-type)
+    ("lightdm" lightdm-service-type)))
+
+(define feature-services
+  (append
+   (if (feature? "bluetooth") (list (service bluetooth-service-type)) '())
+   (if (feature? "printing")
+       (list (service cups-service-type
+                      (cups-configuration (web-interface? #t))))
+       '())
+   ;; The default rules refuse all incoming connections except SSH and ping.
+   (if (feature? "firewall") (list (service nftables-service-type)) '())
+   (if (feature? "power")
+       (list (service power-profiles-daemon-service-type))
+       '())
+   (if (feature? "zram")
+       (list (service zram-device-service-type
+                      (zram-device-configuration
+                        (size "8G")
+                        (compression-algorithm 'zstd)
+                        (priority 100))))
+       '())
+   (if (feature? "ssh")
+       (list (service openssh-service-type
+                      (openssh-configuration (permit-root-login #f))))
+       '())))
+
+(define feature-packages
+  (if (feature? "fonts")
+      (map specification->package
+           '("font-google-noto" "font-google-noto-emoji"
+             "font-google-noto-sans-cjk" "font-liberation" "font-dejavu"))
+      '()))
+
+;; home.scm, for every user.  Applied at boot.
+(define home-services
+  (list (service guix-home-service-type
+                 (map (lambda (user)
+                        (list (user-account-name user)
+                              (primitive-load
+                               (string-append (current-source-directory)
+                                              "/home.scm"))))
+                      %users))))
 
 ;; Where ZFS mounts the dataset for /home.  Created by install.sh.
 (define %home-dataset "/ssd/home")
@@ -96,7 +215,14 @@ fi
            (system* #$(file-append zfs "/sbin/zpool") "export" "-a")
            #f))))))
 
-((nonguix-transformation-nvidia)
+(define transform
+  (if nvidia?
+      (nonguix-transformation-nvidia
+       #:open-source-kernel-module? (string=? "nvidia-open" (setting 'graphics))
+       #:configure-xorg? login-screen-service-type)
+      identity))
+
+(transform
  (operating-system
    (host-name (assq-ref %settings 'host-name))
    (timezone (assq-ref %settings 'timezone))
@@ -144,23 +270,26 @@ fi
 
    (users (append %users %base-user-accounts))
 
-   (packages (cons* zfs
-                    (specification->package "git")
-                    (specification->package "vim")
-                    %base-packages))
+   (packages (append (list zfs)
+                     desktop-packages
+                     feature-packages
+                     (map specification->package (setting 'packages '()))
+                     %base-packages))
 
    (services
-    (cons* zfs-service
-           ;; `startx' runs ~/.xinitrc, installed by home.scm.
-           (service startx-command-service-type
-                    (xorg-configuration
-                      (modules (cons nvda %default-xorg-modules))
-                      (keyboard-layout keyboard-layout)))
-           (simple-service 'nonguix-substitutes guix-service-type
-                           (guix-extension
-                             (authorized-keys %nonguix-keys)
-                             (substitute-urls %nonguix-substitute-urls)))
-           ;; No display manager: log in on a tty and run `startx'.
-           (append system-guix-services
-                   (modify-services %desktop-services
-                     (delete gdm-service-type)))))))
+    (append (list zfs-service
+                  (simple-service 'nonguix-substitutes guix-service-type
+                                  (guix-extension
+                                    (authorized-keys %nonguix-keys)
+                                    (substitute-urls %nonguix-substitute-urls))))
+            system-guix-services
+            home-services
+            desktop-services
+            login-screen-services
+            feature-services
+            (remove (lambda (service)
+                      (or (eq? (service-kind service) gdm-service-type)
+                          (and (not (string=? (setting 'audio) "pulseaudio"))
+                               (eq? (service-kind service)
+                                    pulseaudio-service-type))))
+                    %desktop-services)))))

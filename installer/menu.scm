@@ -15,7 +15,11 @@
 ;;; on an error.
 
 (use-modules (ice-9 binary-ports)
+             (gnu packages)                     ;fold-packages
+             (guix packages)
+             ((guix utils) #:select (package-name->name+version))
              (ice-9 format)
+             (ice-9 ftw)                        ;scandir
              (ice-9 getopt-long)
              (ice-9 match)
              (ice-9 popen)
@@ -41,6 +45,12 @@
     (timezone . "UTC")
     (locale . "en_US.utf8")
     (keyboard-layout "us")              ;layout, and optionally a variant
+    (desktop . "none")                  ;these are explained in configuration.scm
+    (login-screen . "none")
+    (graphics . #f)                     ;#f: choose by the hardware
+    (audio . "pipewire")
+    (features "firewall" "zram" "fonts" "gaming")
+    (packages)
     (users)                             ;alists: name, comment, admin?
     (system-disk . #f)
     (root-size . 150)                   ;GiB
@@ -64,6 +74,61 @@
 (define (answer! key value) (set! answers (update answers key value)))
 (define (credential! key value)
   (set! credentials (update credentials key value)))
+
+
+;;;
+;;; Choices, as alists: value -> description.  configuration.scm implements them.
+;;;
+
+(define %desktops
+  '(("none" . "no desktop, only a terminal")
+    ("gnome" . "GNOME, a complete desktop")
+    ("plasma" . "KDE Plasma, a complete desktop")
+    ("xfce" . "Xfce, a light desktop")
+    ("mate" . "MATE, a traditional desktop")
+    ("lxqt" . "LXQt, a light desktop")
+    ("enlightenment" . "Enlightenment, a light desktop")
+    ("hyprland" . "tiling window manager, Wayland")
+    ("niri" . "scrolling window manager, Wayland")
+    ("river" . "tiling window manager, Wayland")
+    ("sway" . "tiling window manager, Wayland; not for NVIDIA")
+    ("labwc" . "stacking window manager, Wayland")
+    ("i3" . "tiling window manager, X11")
+    ("awesome" . "tiling window manager, X11")
+    ("bspwm" . "tiling window manager, X11")
+    ("qtile" . "tiling window manager, X11")
+    ("openbox" . "stacking window manager, X11")))
+
+(define %login-screens
+  '(("none" . "log in as text, then start the desktop by hand")
+    ("gdm" . "from GNOME")
+    ("sddm" . "from KDE Plasma")
+    ("lightdm" . "light, for any desktop")))
+
+(define %graphics
+  '(("nvidia" . "NVIDIA, proprietary driver")
+    ("nvidia-open" . "NVIDIA, open kernel module; RTX 50 series needs it")
+    ("mesa" . "AMD, Intel, virtual machines, or NVIDIA with nouveau")))
+
+(define %audio
+  '(("pipewire" . "recommended")
+    ("pulseaudio" . "the older sound server")
+    ("none" . "no sound server")))
+
+(define %features
+  '(("gaming" . "Steam, Wine, MangoHud and GameMode")
+    ("fonts" . "fonts for most languages, and emoji")
+    ("firewall" . "refuse incoming connections, except SSH")
+    ("zram" . "compressed swap in memory")
+    ("bluetooth" . "Bluetooth devices")
+    ("printing" . "printers")
+    ("power" . "power profiles, mostly for laptops")
+    ("ssh" . "remote login with SSH")))
+
+(define (known-package? name)
+  (call-with-values (lambda () (package-name->name+version name))
+    (lambda (name version)
+      (pair? (find-packages-by-name name version)))))
 
 
 ;;;
@@ -146,6 +211,15 @@
     ((member (answer 'locale) (locales)) "The language is not known.")
     ((valid-keyboard-layout? (answer 'keyboard-layout))
      "The keyboard layout is not known.")
+    ((assoc (answer 'desktop) %desktops) "The desktop is not known.")
+    ((assoc (answer 'login-screen) %login-screens)
+     "The login screen is not known.")
+    ((assoc (answer 'graphics) %graphics) "Choose a graphics driver.")
+    ((assoc (answer 'audio) %audio) "The sound server is not known.")
+    ((every (cut assoc <> %features) (answer 'features))
+     "A feature is not known.")
+    ((every known-package? (answer 'packages))
+     "An extra package is not known.")
     ((every (lambda (user)
               (and (valid-user-name? (user-name user))
                    (valid-comment? (assq-ref user 'comment))))
@@ -735,6 +809,90 @@ German in Germany.  Press the first letter to jump."
                        (list layout variant)))
           (use-keyboard-layout (answer 'keyboard-layout))))))))
 
+(define (detect-graphics)
+  "Return the graphics driver for this machine, or \"mesa\"."
+  (define (contents file)
+    (or (false-if-exception
+         (string-trim-both (call-with-input-file file get-string-all)))
+        ""))
+  (define directory "/sys/bus/pci/devices")
+  (if (any (lambda (device)
+             (let ((path (string-append directory "/" device)))
+               (and (string=? "0x10de" (contents (string-append path "/vendor")))
+                    (string-prefix? "0x03"        ;display controller
+                                    (contents (string-append path "/class"))))))
+           (or (scandir directory (negate (cut string-prefix? "." <>))) '()))
+      "nvidia"
+      "mesa"))
+
+(define (configure-desktop)
+  (match (choose "Desktop" "Desktop environment or window manager:" %desktops
+                 #:default (answer 'desktop))
+    (#f #f)
+    (desktop
+     (unless (string=? desktop (answer 'desktop))
+       (answer! 'login-screen
+                (match desktop
+                  ("none" "none")
+                  ("gnome" "gdm")
+                  (_ "sddm"))))
+     (answer! 'desktop desktop))))
+
+(define (configure-choice key title text choices)
+  "Return a procedure that asks for the answer KEY, one of CHOICES."
+  (lambda ()
+    (and=> (choose title text choices #:default (answer key))
+           (cut answer! key <>))))
+
+(define (configure-features)
+  (and=> (choose-several "Features" "Press Space to turn something on or off:"
+                         %features (answer 'features))
+         (cut answer! 'features <>)))
+
+(define (search-packages text)
+  "Return the packages with TEXT in their name or synopsis: name -> synopsis."
+  (define (matches-text? string)
+    (string-contains-ci string text))
+  (sort (delete-duplicates
+         (fold-packages
+          (lambda (package result)
+            (let ((name (package-name package))
+                  (synopsis (or (package-synopsis package) "")))
+              (if (or (matches-text? name) (matches-text? synopsis))
+                  (alist-cons name synopsis result)
+                  result)))
+          '())
+         (lambda (a b) (string=? (car a) (car b))))
+        (lambda (a b)
+          ;; Names that start with TEXT come first.
+          (let ((a-first? (string-prefix-ci? text (car a)))
+                (b-first? (string-prefix-ci? text (car b))))
+            (if (eq? a-first? b-first?)
+                (string<? (car a) (car b))
+                a-first?)))))
+
+(define (configure-packages)
+  (define chosen (answer 'packages))
+  (define text
+    (ask "Packages" (string-append
+                     "Chosen: " (if (null? chosen) "none"
+                                    (string-join chosen ", "))
+                     "\n\nSearch for programs to add or remove, or leave this \
+empty to finish:")
+         ""))
+  (unless (or (not text) (string-null? text))
+    (dialog "Packages" "--infobox" "Searching..." "0" "0")
+    (match (search-packages text)
+      (() (message "Packages" (format #f "Found nothing for ~a." text)))
+      (found
+       (let ((shown (if (> (length found) 200) (take found 200) found)))
+         (and=> (choose-several "Packages" "Press Space to select:" shown chosen)
+                (lambda (selected)
+                  (answer! 'packages
+                           (append (remove (cut assoc <> shown) chosen)
+                                   selected)))))))
+    (configure-packages)))
+
 
 ;;;
 ;;; Files.
@@ -847,7 +1005,8 @@ has the stick")
                (filter (match-lambda
                          ((key . _)
                           (memq key '(host-name timezone locale keyboard-layout
-                                                users))))
+                                      desktop login-screen graphics audio
+                                      features packages users))))
                        answers))
   (write-file (output "plan.sh") #o600
               (lambda (port)
@@ -893,12 +1052,13 @@ has the stick")
    (string-join (map disk-line (cons (answer 'system-disk)
                                      (answer 'storage-disks)))
                 "\n")
-   (format #f "\n\nHost name: ~a\nUsers: ~a\nTime zone: ~a\nLanguage: ~a\n~
+   (format #f "\n\nHost name: ~a\nUsers: ~a\nDesktop: ~a\nTime zone: ~a\nLanguage: ~a\n~
 Keyboard: ~a\n"
            (answer 'host-name)
            (match (map user-name (answer 'users))
              (() "only root")
              (names (string-join names ", ")))
+           (answer 'desktop)
            (answer 'timezone) (answer 'locale)
            (string-join (answer 'keyboard-layout) " "))
    "\nALL DATA ON THESE DISKS WILL BE LOST.\nType `erase' to install:"))
@@ -919,8 +1079,7 @@ Keyboard: ~a\n"
   (let loop ((last #f))
     (define choice
       (choose "Install Guix System"
-              "Select an entry to change it.  Nothing is written to the disks \
-until you choose Install and confirm."
+              "Nothing is erased until you choose Install and confirm."
               `(("Keyboard" . ,(string-join (answer 'keyboard-layout) " "))
                 ("Network" . ,(cond ((credential 'wifi) => car)
                                     ((online?) "connected")
@@ -934,6 +1093,16 @@ until you choose Install and confirm."
                               (names (string-join names ", "))))
                 ("Root password" . ,(if (credential 'root-password)
                                         "set" "disabled"))
+                ("Desktop" . ,(answer 'desktop))
+                ("Login screen" . ,(answer 'login-screen))
+                ("Graphics" . ,(answer 'graphics))
+                ("Audio" . ,(answer 'audio))
+                ("Features" . ,(match (answer 'features)
+                                 (() "none")
+                                 (names (string-join names ", "))))
+                ("Packages" . ,(match (answer 'packages)
+                                 (() "no extra packages")
+                                 (names (string-join names ", "))))
                 ("Time zone" . ,(answer 'timezone))
                 ("Language" . ,(answer 'locale))
                 ("Answers" . "save to a USB stick, or load")
@@ -962,6 +1131,15 @@ until you choose Install and confirm."
           ("Host name" configure-host-name)
           ("Users" configure-users)
           ("Root password" configure-root-password)
+          ("Desktop" configure-desktop)
+          ("Login screen"
+           (configure-choice 'login-screen "Login screen"
+                             "How to log in after a start:" %login-screens))
+          ("Graphics"
+           (configure-choice 'graphics "Graphics" "Graphics driver:" %graphics))
+          ("Audio" (configure-choice 'audio "Audio" "Sound server:" %audio))
+          ("Features" configure-features)
+          ("Packages" configure-packages)
           ("Time zone" configure-timezone)
           ("Language" configure-locale)
           ("Answers" save-interactively)))
@@ -982,6 +1160,8 @@ until you choose Install and confirm."
          (lambda (file) (set! answers (load-alist file answers))))
   (and=> (option-ref options 'credentials #f)
          (lambda (file) (set! credentials (load-alist file credentials))))
+  (unless (answer 'graphics)
+    (answer! 'graphics (detect-graphics)))
   (if (option-ref options 'unattended #f)
       (match (problems)
         (() (write-results directory))

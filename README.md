@@ -6,9 +6,10 @@ GNU Guix System and Guix Home configuration for a gaming desktop.
 
 - **Encrypted disks, one passphrase**: ext4 for the system, ZFS for `/home` and
   any extra disks
-- **NVIDIA proprietary driver** via the [nonguix](https://gitlab.com/nonguix/nonguix) channel
+- **Guided installer** for users, disks, desktop, graphics driver, programs and
+  services
+- **NVIDIA proprietary driver** via the [nonguix](https://gitlab.com/nonguix/nonguix) channel, or Mesa for other hardware
 - **Gaming**: Steam, Wine, MangoHud, GameMode, Vulkan
-- **X11 without a display manager**: log in on a tty, run `startx`
 
 > **Status: installs in a virtual machine, not on real hardware yet.** NVIDIA,
 > `startx`, Steam and Wi-Fi are untested. The installer erases the disks you
@@ -21,7 +22,7 @@ GNU Guix System and Guix Home configuration for a gaming desktop.
 | `channels.scm` | Channels: official Guix and nonguix, pinned |
 | `configuration.scm` | Operating system: disks, ZFS, NVIDIA, services |
 | `settings.scm`, `disks.scm` | Settings of one machine, written by the installer; see `examples/` |
-| `home.scm` | User packages, PipeWire, `~/.xinitrc` |
+| `home.scm` | Programs, PipeWire and `~/.xinitrc` of every user |
 | `install.sh` | Installer, started by the live ISO |
 | `installer/` | Its menu and the lists that the menu offers |
 | `live.scm` | Live installer ISO with ZFS, the pinned Guix and this repository built in |
@@ -57,15 +58,14 @@ Existing system, from `/etc/system-config`:
 
 ```bash
 sudo guix system reconfigure configuration.scm
-guix home reconfigure home.scm
 ```
 
-A new system uses the Guix it was installed with, so this needs no `guix pull`.
+This also applies `home.scm` to every user. A new system uses the Guix it was installed with, so this needs no `guix pull`.
 On another Guix machine, run `guix pull -C channels.scm` first, and copy the
 files in `examples/` to this directory and edit them.
 
-No window manager is included: `startx` opens a terminal. To use one, add it to
-`packages` in `home.scm` and start it from the `.xinitrc` entry there.
+The desktops are listed in `configuration.scm`; to add a window manager, add its
+packages there and in `installer/menu.scm`, and its start command in `home.scm`.
 
 ### Updating
 
@@ -123,8 +123,6 @@ Before the first real install:
 
 Improvements:
 
-- [ ] Choose a window manager and start it from `.xinitrc` in `home.scm`
-- [ ] Let the installer choose the desktop, graphics driver, programs and services
 - [ ] Let the installer keep existing partitions
 
 ## License

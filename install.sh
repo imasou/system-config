@@ -312,8 +312,7 @@ finish() {
 Done.  Restart with \`reboot', remove the USB stick and enter the disk passphrase.
 Then log in with your user name and password.
 
-The configuration is in /etc/system-config.  To add your programs, run:
-  guix home reconfigure /etc/system-config/home.scm
+The configuration is in /etc/system-config.  See INSTALL.md there to change it.
 EOF
 }
 
