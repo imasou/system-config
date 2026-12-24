@@ -7,9 +7,9 @@ name: Build
 on:
   push:
     branches: [main]
-    paths: ['**.scm', install.sh, '.github/**']
+    paths: ['**.scm', install.sh, 'tests/**', '.github/**']
   pull_request:
-    paths: ['**.scm', install.sh, '.github/**']
+    paths: ['**.scm', install.sh, 'tests/**', '.github/**']
   workflow_dispatch:
     inputs:
       save-iso:
@@ -63,7 +63,8 @@ jobs:
           # The live ISO is the slowest build: skip it if nothing it is built
           # from has changed.
           if [[ -n $base ]] &&
-             git diff --quiet "$base" HEAD -- live.scm channels.scm .github; then
+             git diff --quiet "$base" HEAD -- live.scm installer/data.scm \
+               channels.scm .github; then
             builds=$(jq 'map(select(.name != "live ISO"))' <<< "$builds")
           fi
           echo "builds=$(jq -c . <<< "$builds")" | tee -a "$GITHUB_OUTPUT"
@@ -139,12 +140,16 @@ jobs:
           mv guix-cache/user-cache ~/.cache/guix
           rm -r guix-cache
           "$profile/bin/guix" describe
-      - name: Fill in example values
-        if: matrix.name == 'system'         # the ISO ships the original
+      - name: Check the installer
+        if: matrix.name == 'system'
         run: |
-          source ./install.sh
-          fill_config configuration.scm 12345678-1234-1234-1234-123456789abc \
-            ABCD-1234 user guix-desktop Europe/Berlin
+          "$(guix build shellcheck)/bin/shellcheck" install.sh
+          INSTALLER_DATA=$(guix build -f installer/data.scm)
+          export INSTALLER_DATA
+          guix repl -- tests/menu.scm
+      - name: Fill in example settings
+        if: matrix.name == 'system'         # the ISO ships without them
+        run: cp examples/settings.scm examples/disks.scm .
       - name: Build
         run: guix ${{ matrix.command }} --verbosity=1
       - name: List the package versions

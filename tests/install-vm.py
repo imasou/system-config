@@ -4,9 +4,12 @@
 
 Usage: install-vm.py ISO OVMF_CODE OVMF_VARS WORK-DIRECTORY
 
-Runs install.sh on one system disk and two storage disks, boots the installed
-system, and checks its file systems.  Then checks that it still boots without
-the ZFS pools.  Needs KVM, qemu-system-x86 and network access.
+Runs install.sh on one system disk and two storage disks, with the answers in
+this directory.  Cuts the power during the installation and continues it, boots
+the installed system, and checks its users and file systems.  Then checks that it
+still boots without the ZFS pools.  The servers of the Guix source code are
+blocked, because installing must work without them.  Needs KVM, qemu-system-x86
+and network access.
 """
 
 import json
@@ -18,9 +21,14 @@ import subprocess
 import sys
 import time
 
-PASSPHRASE = "correct horse"
+PASSPHRASE = "correct horse"            # these are from credentials.scm
 USER = "alice"
+PASSWORD = "alice-password"
+SERIAL_SHELL = "bash -l </dev/ttyS0 >/dev/ttyS0 2>&1"
+INSTALL = "/etc/system-config/install.sh"
+TESTS = "/etc/system-config/tests"
 KEYS = {" ": "spc", "\n": "ret", "/": "slash", "-": "minus", ".": "dot",
+        '"': "shift-apostrophe",
         ">": "shift-dot", "<": "shift-comma", "&": "shift-7", ";": "semicolon"}
 
 
@@ -116,17 +124,16 @@ class Machine:
         raise TimeoutError(f"no {pattern!r} within {timeout} s")
 
     def shell(self, console, login, timeout):
-        """Log in on virtual console CONSOLE, and move the shell to the
-        serial port."""
+        """Type the lines LOGIN on virtual console CONSOLE to log in, and start
+        a root shell on the serial port."""
         deadline = time.time() + timeout
         while time.time() < deadline:
             self.screenshot()
             self.press("ctrl", "alt", console)
             time.sleep(2)
-            self.type(login)
-            time.sleep(4)
-            self.type("bash -l </dev/ttyS0 >/dev/ttyS0 2>&1\n")
-            time.sleep(2)
+            for line in login:
+                self.type(f"{line}\n")
+                time.sleep(4)
             self.serial.sendall(b"stty -echo; PS1=; echo shell-$((40+2))\n")
             try:
                 self.read_until(rb"shell-42", 15)
@@ -166,16 +173,35 @@ def main(iso, code, variables, work):
         subprocess.run(["qemu-img", "create", "-q", "-f", "qcow2", disk, size],
                        check=True)
 
-    live = Machine(work, "live", disks, code, variables, iso)
-    time.sleep(60)
-    live.shell("f3", "\n", 300)
-    live.run("for i in $(seq 60); do getent hosts git.guix.gnu.org && break; "
-             "sleep 2; done", 180)
-    answers = "\\n".join([USER, "testhost", "Europe/Berlin", "60", "mirror",
-                          PASSPHRASE, PASSPHRASE, "erase", ""])
-    live.run(f"printf '{answers}' | /etc/system-config/install.sh "
-             "/dev/vda /dev/vdb /dev/vdc 2>&1 | cat; test ${PIPESTATUS[1]} = 0",
-             3 * 3600)
+    def boot_live(name):
+        machine = Machine(work, name, disks, code, variables, iso)
+        time.sleep(60)
+        machine.screenshot()            # the first console shows the installer
+        machine.shell("f3", ["", SERIAL_SHELL], 300)
+        machine.run("rm /etc/hosts; echo '127.0.0.1 localhost git.guix.gnu.org "
+                    "codeberg.org' > /etc/hosts")
+        machine.run("for i in $(seq 60); do getent hosts ci.guix.gnu.org && "
+                    "break; sleep 2; done", 180)
+        return machine
+
+    live = boot_live("live")
+    options = (f"--unattended --answers={TESTS}/answers.scm "
+               f"--credentials={TESTS}/credentials.scm")
+    live.run(f"{INSTALL} --dry-run {options} 2>&1", 1200)
+    live.run("test -z \"$(lsblk -nro FSTYPE /dev/vda | tr -d '[:space:]')\"")
+    live.run(f"({INSTALL} {options} > /root/install.log 2>&1 &)")
+    # Cut the power once some downloads are finished.
+    live.run("until test $(ls /mnt/tmp/guix-inst/store 2>/dev/null | wc -l) "
+             "-gt 300; do sleep 5; pgrep -f install.sh >/dev/null || break; "
+             "done; tail -n 20 /root/install.log; pgrep -f install.sh; sync",
+             3600)
+    live.process.kill()
+    live.process.wait()
+
+    live = boot_live("live-resumed")
+    live.run(f"{INSTALL} --resume <<< '{PASSPHRASE}' 2>&1 | cat; "
+             "test ${PIPESTATUS[0]} = 0", 3 * 3600)
+    live.run("lsblk -nro PARTLABEL | grep guix-root")
     live.restart()
 
     def boot(name):
@@ -184,7 +210,8 @@ def main(iso, code, variables, work):
         machine.screenshot()
         machine.type(PASSPHRASE + "\n")
         time.sleep(60)
-        machine.shell("f2", "root\n", 300)
+        machine.shell("f2", [USER, PASSWORD, f'sudo sh -c "{SERIAL_SHELL}"',
+                             PASSWORD], 300)
         return machine
 
     for name in "first-boot", "second-boot":
@@ -194,7 +221,15 @@ def main(iso, code, variables, work):
         system.run("test $(findmnt -no FSTYPE /storage) = zfs")
         system.run("test $(zfs get -Ho value encryption ssd/home) != off")
         system.run("zpool status -x | grep 'all pools are healthy'")
-        system.run(f"test $(stat -c %U /home/{USER}) = {USER}")
+        for path in f"/home/{USER}", "/storage":
+            system.run(f"test $(stat -c %U {path}) = {USER}")
+        system.run("grep -q '^root:!:' /etc/shadow && id bob")
+        system.run("test $(hostname) = testhost && date | grep E[SD]T")
+        system.run("ls -d /run/current-system/locale/*/de_DE.utf8")
+        # The new system can be changed without downloading the channels.
+        system.run("guix describe | grep nonguix")
+        system.run("guix system build --no-grafts "
+                   "/etc/system-config/configuration.scm", 900)
         if name == "first-boot":
             system.run(f"echo kept > /home/{USER}/file; echo kept > /storage/file")
         system.run(f"grep kept /home/{USER}/file /storage/file")

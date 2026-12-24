@@ -1,0 +1,102 @@
+;;; SPDX-License-Identifier: GPL-3.0-or-later
+;;;
+;;; Checks of installer/menu.scm that need no terminal and no disks.  Run it from
+;;; the repository:
+;;;
+;;;   export INSTALLER_DATA=$(guix build -f installer/data.scm)
+;;;   guix repl -- tests/menu.scm
+
+(use-modules (srfi srfi-1)
+             (srfi srfi-64))
+
+(setenv "INSTALLER_TEST" "1")
+(primitive-load "installer/menu.scm")
+
+(define (disk path gib . rest)
+  `(("path" . ,path) ("size" . ,(* gib (expt 1024 3))) ("type" . "disk")
+    ("model" . "Test disk") ,@rest))
+
+(define test-disks (list (disk "/dev/vda" 100) (disk "/dev/vdb" 10)
+                         (disk "/dev/vdc" 10)))
+(set! list-disks (lambda () test-disks))
+
+(define (set-valid-answers!)
+  (set! answers (load-alist "tests/answers.scm" answers))
+  (set! credentials (load-alist "tests/credentials.scm" credentials)))
+
+(define-syntax-rule (with-state body ...)
+  (let ((saved-answers answers) (saved-credentials credentials))
+    (set-valid-answers!)
+    (let ((result (begin body ...)))
+      (set! answers saved-answers)
+      (set! credentials saved-credentials)
+      result)))
+
+(test-begin "menu")
+
+(test-equal "files of answers are complete" '() (with-state (problems)))
+
+(test-assert "nothing is chosen at first" (>= (length (problems)) 3))
+
+(for-each
+ (lambda (key value)
+   (test-equal (format #f "one problem with ~a = ~s" key value)
+     1 (with-state (answer! key value) (length (problems)))))
+ '(system-disk root-size root-size storage-disks storage-disks storage-layout
+   storage-layout host-name timezone locale keyboard-layout users)
+ '("/dev/sdz" 39 95 ("/dev/vdb" "/dev/vdb") ("/dev/sdz" "/dev/vdc") #f
+   "raidz1" "-x" "Mars/Base" "de_DE" ("us" "nope") ()))
+
+(test-equal "a user without a password" 1
+  (with-state (credential! 'user-passwords '()) (length (problems))))
+(test-equal "a non-ASCII disk passphrase" 1
+  (with-state (credential! 'disk-passphrase "pässwörter") (length (problems))))
+(test-equal "root alone is enough" '()
+  (with-state (answer! 'users '())
+              (credential! 'root-password (hash-password "x"))
+              (problems)))
+
+(test-assert "layouts of three disks"
+  (equal? '("raidz1" "mirror" "none") (map car (storage-layouts 3))))
+
+(test-assert "reserved user names" (not (valid-user-name? "guixbuilder01")))
+(test-assert "a hash can be checked"
+  (let ((hash (hash-password "secret")))
+    (and (valid-hash? hash) (string=? hash (crypt "secret" hash)))))
+(test-assert "salts differ"
+  (not (string=? (hash-password "secret") (hash-password "secret"))))
+
+(test-assert "time zones" (member "Europe/Berlin" (timezones)))
+(test-assert "locales" (member "de_DE.utf8" (locales)))
+(test-assert "keyboard layouts" (valid-keyboard-layout? '("de" "nodeadkeys")))
+
+(test-equal "Wi-Fi networks"
+  '(("Home Net" "486f6d65204e6574" "psk") ("cafe" "63616665" "none"))
+  (parse-wifi-services "\
+*AO Wired                ethernet_525400123456_cable
+*A  Home Net             wifi_001122334455_486f6d65204e6574_managed_psk
+    cafe                 wifi_001122334455_63616665_managed_none
+                         wifi_001122334455_hidden_managed_psk
+"))
+(test-equal "ConnMan configuration"
+  "[service_installer]\nType = wifi\nSSID = 63616665\nPassphrase = a\\sb\\\\\n"
+  (connman-configuration "cafe" "a b\\"))
+
+(test-assert "results"
+  (let ((directory (mkdtemp "/tmp/menu-XXXXXX")))
+    (define (contents name)
+      (call-with-input-file (string-append directory "/" name) get-string-all))
+    (with-state (credential! 'wifi '("cafe" . "a b")) (write-results directory))
+    (let ((settings (contents "settings.scm")) (plan (contents "plan.sh"))
+          (shadow (contents "shadow")))
+      (system* "rm" "-r" directory)
+      (and (string-contains settings "alice")
+           (not (string-contains settings "$6$"))
+           (string=? plan "SYSTEM_DISK=/dev/vda\nROOT_GIB=60\n\
+STORAGE_DISKS=(/dev/vdb /dev/vdc)\nSTORAGE_LAYOUT=mirror\n")
+           (string-prefix? "root:!:" shadow)
+           (string-contains shadow "\nalice:$6$")))))
+
+(let ((failures (test-runner-fail-count (test-runner-current))))
+  (test-end "menu")
+  (exit (zero? failures)))

@@ -10,9 +10,9 @@ GNU Guix System and Guix Home configuration for a gaming desktop.
 - **Gaming**: Steam, Wine, MangoHud, GameMode, Vulkan
 - **X11 without a display manager**: log in on a tty, run `startx`
 
-> **Status: installs in a virtual machine, not tried on real hardware yet.**
-> NVIDIA, `startx` and Steam are untested. `install.sh` wipes the given disks, so
-> back up their contents first.
+> **Status: installs in a virtual machine, not on real hardware yet.** NVIDIA,
+> `startx`, Steam and Wi-Fi are untested. The installer erases the disks you
+> choose, so back up their contents first.
 
 ## Files
 
@@ -20,9 +20,11 @@ GNU Guix System and Guix Home configuration for a gaming desktop.
 |------|---------|
 | `channels.scm` | Channels: official Guix and nonguix, pinned |
 | `configuration.scm` | Operating system: disks, ZFS, NVIDIA, services |
+| `settings.scm`, `disks.scm` | Settings of one machine, written by the installer; see `examples/` |
 | `home.scm` | User packages, PipeWire, `~/.xinitrc` |
-| `install.sh` | Installer to run inside the live ISO; wipes the given disks |
-| `live.scm` | Live installer ISO with ZFS and this repository built in |
+| `install.sh` | Installer, started by the live ISO |
+| `installer/` | Its menu and the lists that the menu offers |
+| `live.scm` | Live installer ISO with ZFS, the pinned Guix and this repository built in |
 | `deploy.scm` | Optional `guix deploy` to a remote machine |
 | `.github/` | Workflow that builds the configurations on GitHub Actions |
 | `tests/` | Checks of the installer, including an install in a virtual machine |
@@ -48,16 +50,19 @@ kernel and firmware. `guix pull` checks the signatures of both.
 
 ## Usage
 
-New install: build the ISO, boot it, and run
-`/etc/system-config/install.sh /dev/SYSTEM-DISK [/dev/OTHER-DISK ...]`. See [INSTALL.md](INSTALL.md).
+New install: get the live ISO, boot it, and follow the menu. See
+[INSTALL.md](INSTALL.md).
 
-Existing system, from this directory:
+Existing system, from `/etc/system-config`:
 
 ```bash
-guix pull -C channels.scm
 sudo guix system reconfigure configuration.scm
 guix home reconfigure home.scm
 ```
+
+A new system uses the Guix it was installed with, so this needs no `guix pull`.
+On another Guix machine, run `guix pull -C channels.scm` first, and copy the
+files in `examples/` to this directory and edit them.
 
 No window manager is included: `startx` opens a terminal. To use one, add it to
 `packages` in `home.scm` and start it from the `.xinitrc` entry there.
@@ -71,13 +76,17 @@ branch, then pull and reconfigure as above:
 ```bash
 git ls-remote https://git.guix.gnu.org/guix.git master
 git ls-remote https://gitlab.com/nonguix/nonguix master
+guix pull -C channels.scm
 ```
+
+The first pull downloads the history of Guix. If the server drops the connection
+with an error such as 504, run it again later; the system keeps working.
 
 ## Automated builds
 
 GitHub Actions builds the system, the home environment and the live ISO on
-pushes to `main` and on pull requests, with example values in place of
-`REPLACE-ME`. The live ISO is skipped unless `live.scm`, `channels.scm` or
+pushes to `main` and on pull requests, with the settings in `examples/`. The
+live ISO is skipped unless `live.scm`, `installer/data.scm`, `channels.scm` or
 `.github/` changed; start the workflow by hand to build it anyway. The
 summary on the page of each run shows the results, downloads and versions.
 
@@ -87,7 +96,8 @@ whether the licenses of ZFS and Linux allow distributing one, so do not publish
 the ISO elsewhere without checking this.
 
 When started by hand with `install-test`, the workflow also runs `install.sh` in
-a virtual machine and boots the result (`tests/install-vm.py`).
+a virtual machine, cuts the power halfway, continues, and boots the result
+(`tests/install-vm.py`).
 
 ## Known limitations
 
@@ -114,7 +124,8 @@ Before the first real install:
 Improvements:
 
 - [ ] Choose a window manager and start it from `.xinitrc` in `home.scm`
-- [ ] Set the root and user passwords in `install.sh` instead of at first boot
+- [ ] Let the installer choose the desktop, graphics driver, programs and services
+- [ ] Let the installer keep existing partitions
 
 ## License
 

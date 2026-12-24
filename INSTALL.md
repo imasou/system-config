@@ -1,6 +1,8 @@
 # Installation
 
-`install.sh` does the whole installation. **It wipes every disk you give it.**
+The live ISO starts a guided installer. **It erases the disks you choose**, but
+only after you have answered everything, it has checked your settings and the
+download servers, and you have typed `erase`.
 
 1. **Get the live ISO.** It includes ZFS and this repository, in
    `/etc/system-config`. On GitHub, open Actions > Build > Run workflow, and
@@ -14,33 +16,57 @@
    ```bash
    sudo dd if=live.iso of=/dev/sdX bs=4M status=progress conv=fsync
    ```
-2. **Boot it in UEFI mode**, with Secure Boot turned off, and connect to the
-   network. If the graphical Guix installer appears, leave it and switch to a
-   root shell with Ctrl+Alt+F3.
-3. **Find your disks** with `lsblk -o NAME,SIZE,MODEL`.
-4. **Run the installer** as root. The first disk is for the system and `/home`,
-   so give the SSD first. Any other disks become the `storage` pool:
+2. **Boot it in UEFI mode**, with Secure Boot turned off. The installer appears
+   on the first console. To start it again, run
+   `/etc/system-config/install.sh`; Ctrl+Alt+F3 opens another shell.
+3. **Fill in the menu**, in any order:
+
+   | Entry | Notes |
+   |-------|-------|
+   | Keyboard | Choose this first: it applies to the passwords you type |
+   | Network | Only needed for Wi-Fi, which the new system then uses too |
+   | Disks | One disk for the system and `/home`; optionally others for `/storage` |
+   | Disk passphrase | Unlocks all disks at every start. Always typed with the US layout |
+   | Host name | Name of the computer on the network |
+   | Users | One or more, with passwords. Administrators can use `sudo` |
+   | Root password | Off by default, because administrators do not need it |
+   | Time zone, Language | Of the new system |
+   | Answers | Saves your answers to a USB stick, or loads them |
+4. **Choose Install.** It takes 20 minutes or more. If a download fails, the
+   installer tries again by itself, and then lets you retry, open a shell or
+   quit.
+5. **Restart**, enter the disk passphrase, and log in as your user. Then add your
+   programs and start the desktop:
    ```bash
-   /etc/system-config/install.sh /dev/nvme0n1 /dev/sda /dev/sdb
-   ```
-   It asks for your user name, host name, timezone, the size of the system
-   partition, how to combine the storage disks, and one passphrase for
-   everything.
-5. **Reboot** and enter the passphrase. Then log in as `root`, which has no
-   password yet:
-   ```bash
-   passwd
-   passwd <user>
-   chown <user> /storage       # if you have storage disks
-   ```
-6. **Log in as your user** and finish the setup:
-   ```bash
-   cp -r /etc/system-config ~/system-config
-   cd ~/system-config
-   guix pull -C channels.scm
-   guix home reconfigure home.scm
+   guix home reconfigure /etc/system-config/home.scm
    startx
    ```
+
+The configuration is in `/etc/system-config`, with your answers in
+`settings.scm`. After changing it, run
+`sudo guix system reconfigure /etc/system-config/configuration.scm`.
+
+## After an interruption
+
+If the installation stopped after it erased the disks, for example because of a
+power cut, boot the same ISO again. The installer offers to continue, and keeps
+the finished downloads. You can also start this by hand:
+
+```bash
+/etc/system-config/install.sh --resume
+```
+
+## Without questions
+
+`install.sh` can read its answers from files. The menu entry Answers writes them,
+and [tests/answers.scm](tests/answers.scm) and
+[tests/credentials.scm](tests/credentials.scm) are examples:
+
+```bash
+install.sh --answers=FILE --credentials=FILE                # start from these answers
+install.sh --answers=FILE --credentials=FILE --unattended   # ERASES without asking
+install.sh --dry-run                                        # changes no disk
+```
 
 See the [disk layout](README.md#disk-layout) for what the installer creates.
 

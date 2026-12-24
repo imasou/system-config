@@ -1,0 +1,11 @@
+;; Answers for the installation in a virtual machine: see install-vm.py.
+((host-name . "testhost")
+ (timezone . "America/New_York")
+ (locale . "de_DE.utf8")
+ (keyboard-layout "us" "altgr-intl")
+ (users ((name . "alice") (comment . "Alice Example") (admin? . #t))
+        ((name . "bob") (comment . "") (admin? . #f)))
+ (system-disk . "/dev/vda")
+ (root-size . 60)
+ (storage-disks "/dev/vdb" "/dev/vdc")
+ (storage-layout . "mirror"))

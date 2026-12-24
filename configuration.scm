@@ -4,8 +4,9 @@
 ;;; ZFS for /home and any other disks, proprietary NVIDIA driver, X11 started
 ;;; from a tty with `startx'.
 ;;;
-;;; Needs the channels in channels.scm (see README.md).  Replace every
-;;; REPLACE-ME value before use.
+;;; Needs the channels in channels.scm (see README.md), and two files that the
+;;; installer writes: settings.scm and disks.scm.  There are examples of both in
+;;; examples/.
 
 (use-modules (gnu)
              (gnu packages file-systems)        ;zfs
@@ -15,8 +16,51 @@
              (nongnu packages nvidia)           ;nvda
              (nongnu system linux-initrd)       ;microcode-initrd
              (nonguix channels)                 ;%nonguix-keys, %nonguix-substitute-urls
-             (nonguix transformations))         ;nonguix-transformation-nvidia
+             (nonguix transformations)          ;nonguix-transformation-nvidia
+             ((guix describe) #:select (current-profile))
+             ((guix utils) #:select (current-source-directory)))
 (use-service-modules desktop)
+
+(define (read-file name)
+  "Return the alist in the file NAME of this directory."
+  (call-with-input-file (string-append (current-source-directory) "/" name)
+    read #:encoding "UTF-8"))
+
+(define %settings (read-file "settings.scm"))
+(define %disks (read-file "disks.scm"))
+
+(define %keyboard-layout
+  (apply keyboard-layout (assq-ref %settings 'keyboard-layout)))
+
+(define %users
+  (map (lambda (user)
+         (user-account
+           (name (assq-ref user 'name))
+           (comment (or (assq-ref user 'comment) ""))
+           (group "users")
+           (supplementary-groups
+            `(,@(if (assq-ref user 'admin?) '("wheel") '())
+              "netdev" "audio" "video" "input"))))
+       (assq-ref %settings 'users)))
+
+;; Keep the Guix that builds this system, with its channels, in /etc/system-guix,
+;; and use it until a user runs `guix pull'.  This way a new system can be
+;; reconfigured without fetching the channels, which takes long and may fail.
+(define (system-guix-link profile)
+  (computed-file "system-guix" #~(symlink #$profile #$output)))
+
+(define system-guix-services
+  (let ((profile (and=> (current-profile) canonicalize-path)))
+    (if profile
+        (list (simple-service 'system-guix etc-service-type
+                              `(("system-guix" ,(system-guix-link profile))))
+              (simple-service 'system-guix-path etc-profile-d-service-type
+                              (list (plain-file "system-guix.sh" "\
+if [ ! -e \"$HOME/.config/guix/current\" ]; then
+  export PATH=\"/etc/system-guix/bin:$PATH\"
+fi
+"))))
+        '())))
 
 ;; Where ZFS mounts the dataset for /home.  Created by install.sh.
 (define %home-dataset "/ssd/home")
@@ -54,10 +98,10 @@
 
 ((nonguix-transformation-nvidia)
  (operating-system
-   (host-name "guix-desktop")
-   (timezone "Europe/Berlin")
-   (locale "en_US.UTF-8")
-   (keyboard-layout (keyboard-layout "us"))
+   (host-name (assq-ref %settings 'host-name))
+   (timezone (assq-ref %settings 'timezone))
+   (locale (assq-ref %settings 'locale))
+   (keyboard-layout %keyboard-layout)
 
    ;; LTS kernel: the ZFS module tracks LTS releases.
    (kernel linux-lts)
@@ -74,7 +118,7 @@
                  (extra-initrd "/key-file.cpio")))
    (mapped-devices
     (list (mapped-device
-            (source (uuid "REPLACE-ME-LUKS"))   ;from `cryptsetup luksUUID'
+            (source (uuid (assq-ref %disks 'luks)))
             (target "cryptroot")
             (type luks-device-mapping)
             (arguments '(#:key-file "/key-file.bin"
@@ -87,7 +131,7 @@
                           (dependencies mapped-devices))
                         (file-system
                           (type "vfat")
-                          (device (uuid "REPLACE-ME-ESP" 'fat)) ;from `blkid'
+                          (device (uuid (assq-ref %disks 'esp) 'fat))
                           (mount-point "/efi"))
                         (file-system
                           (type "none")
@@ -98,11 +142,7 @@
                           (shepherd-requirements '(zfs)))
                         %base-file-systems))
 
-   (users (cons (user-account
-                  (name "REPLACE-ME-USER")
-                  (group "users")
-                  (supplementary-groups '("wheel" "netdev" "audio" "video" "input")))
-                %base-user-accounts))
+   (users (append %users %base-user-accounts))
 
    (packages (cons* zfs
                     (specification->package "git")
@@ -121,5 +161,6 @@
                              (authorized-keys %nonguix-keys)
                              (substitute-urls %nonguix-substitute-urls)))
            ;; No display manager: log in on a tty and run `startx'.
-           (modify-services %desktop-services
-             (delete gdm-service-type))))))
+           (append system-guix-services
+                   (modify-services %desktop-services
+                     (delete gdm-service-type)))))))
