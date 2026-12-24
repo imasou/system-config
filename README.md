@@ -78,13 +78,13 @@ git ls-remote https://gitlab.com/nonguix/nonguix master
 GitHub Actions builds the system, the home environment and the live ISO on
 pushes to `main` and on pull requests, with example values in place of
 `REPLACE-ME`. The live ISO is skipped unless `live.scm`, `channels.scm` or
-`.github/` changed; start the workflow by hand to build it anyway. The run
-summary lists the channel commits used.
+`.github/` changed; start the workflow by hand to build it anyway. The
+summary on the page of each run shows the results, downloads and versions.
 
 When started by hand, the workflow saves the live ISO as `live-iso` on the run
-page for 3 days. The run summary has its checksum. The ISO contains a ZFS kernel
-module, and it is disputed whether the licenses of ZFS and Linux allow
-distributing one, so do not publish the ISO elsewhere without checking this.
+page for 3 days. The ISO contains a ZFS kernel module, and it is disputed
+whether the licenses of ZFS and Linux allow distributing one, so do not publish
+the ISO elsewhere without checking this.
 
 When started by hand with `install-test`, the workflow also runs `install.sh` in
 a virtual machine and boots the result (`tests/install-vm.py`).
