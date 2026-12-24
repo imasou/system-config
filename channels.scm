@@ -25,7 +25,7 @@
         (branch "main")
         (commit "837e9e6f95cebb917276cdc948107d055916e561"))
       (channel
-        (name 'glasses)                 ;window manager, WezTerm
+        (name 'glasses)                 ;window manager
         (url "https://github.com/imasou/glasses")
         (branch "main")
-        (commit "901095054d0813f7e632e0ab5a57d2f01d8b1c5d")))
+        (commit "b49b32a41e9a275d2f7feb994d85bbc24b5d5751")))
