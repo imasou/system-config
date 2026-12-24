@@ -20,9 +20,9 @@ GNU Guix System and Guix Home configuration for a gaming desktop.
 | File | Purpose |
 |------|---------|
 | `channels.scm` | Channels: official Guix, nonguix, glasses and stream, pinned |
-| `configuration.scm` | Operating system: disks, ZFS, NVIDIA, services |
+| `configuration.scm` | Operating system: disks, ZFS, NVIDIA, programs, services |
 | `settings.scm`, `disks.scm` | Settings of one machine, written by the installer; see `examples/` |
-| `home.scm` | Programs, PipeWire and `~/.xinitrc` of every user |
+| `home.scm` | PipeWire and `~/.xinitrc` of every user |
 | `install.sh` | Installer, started by the live ISO |
 | `installer/` | Its menu and the lists that the menu offers |
 | `live.scm` | Live installer ISO with the pinned Guix and this repository built in |

@@ -220,21 +220,25 @@ Name=glasses~%Comment=Tiling window manager~%Exec=~a~%" program))))))))
        '())))
 
 (define feature-packages
-  (if (feature? "fonts")
-      (map specification->package
-           '("font-google-noto" "font-google-noto-emoji"
-             "font-google-noto-sans-cjk" "font-liberation" "font-dejavu"))
-      '()))
+  (map specification->package
+       (append
+        (if (feature? "fonts")
+            '("font-google-noto" "font-google-noto-emoji"
+              "font-google-noto-sans-cjk" "font-liberation" "font-dejavu")
+            '())
+        ;; steam is from nonguix.
+        (if (feature? "gaming")
+            '("steam" "mangohud" "gamemode" "wine64" "vulkan-tools")
+            '()))))
 
 ;; home.scm, for every user.  Applied at boot.
 (define home-services
-  (list (service guix-home-service-type
-                 (map (lambda (user)
-                        (list (user-account-name user)
-                              (primitive-load
-                               (string-append (current-source-directory)
-                                              "/home.scm"))))
-                      %users))))
+  (let ((home (primitive-load (string-append (current-source-directory)
+                                             "/home.scm"))))
+    (list (service guix-home-service-type
+                   (map (lambda (user)
+                          (list (user-account-name user) home))
+                        %users)))))
 
 ;; Where ZFS mounts the dataset for /home.  Created by install.sh.
 (define %home-dataset "/ssd/home")
@@ -398,11 +402,15 @@ Name=glasses~%Comment=Tiling window manager~%Exec=~a~%" program))))))))
 
    (users (append %users %base-user-accounts))
 
-   (packages (append (if zfs? (list zfs) '())
-                     desktop-packages
-                     feature-packages
-                     (map specification->package (setting 'packages '()))
-                     %base-packages))
+   (packages (delete-duplicates
+              (append (if zfs? (list zfs) '())
+                      desktop-packages
+                      feature-packages
+                      (map specification->package
+                           (append '("alacritty" "dmenu" "feh")
+                                   (setting 'packages '())))
+                      %base-packages)
+              eq?))
 
    (services
     (append (if zfs? (list zfs-service) '())

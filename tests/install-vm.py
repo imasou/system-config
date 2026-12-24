@@ -218,7 +218,7 @@ def check_system(system):
     system.run(f"test $(stat -c %U /home/{USER}) = {USER}")
     system.run("grep -q '^root:!:' /etc/shadow && id bob")
     system.run("test $(hostname) = testhost")
-    system.run(f"test -e /home/{USER}/.guix-home/profile/bin/alacritty")
+    system.run(f"test -e /home/{USER}/.xinitrc && command -v alacritty")
     # The new system can be changed without downloading the channels.
     system.run("guix describe | grep nonguix")
     system.run("guix system build --no-grafts "

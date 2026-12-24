@@ -7,11 +7,9 @@
              (gnu home services)
              (gnu home services desktop)        ;home-dbus-service-type
              (gnu home services sound)          ;home-pipewire-service-type
-             (gnu packages)
              (gnu services)
              (guix gexp)
-             ((guix utils) #:select (current-source-directory))
-             (nonguix transformations))
+             ((guix utils) #:select (current-source-directory)))
 
 (define settings
   (call-with-input-file (string-append (current-source-directory)
@@ -30,26 +28,17 @@
                  desktop)
       "alacritty"))
 
-;; Grafts the NVIDIA driver into Steam, Wine, etc. in place of Mesa.
-((if (member (assq-ref settings 'graphics) '("nvidia" "nvidia-open"))
-     (nonguix-transformation-nvidia)
-     identity)
- (home-environment
-   (packages (specifications->packages
-              (append '("alacritty" "dmenu" "feh")
-                      (if (member "gaming" (or (assq-ref settings 'features) '()))
-                          ;; steam is from nonguix.
-                          '("steam" "mangohud" "gamemode" "wine64"
-                            "vulkan-tools")
-                          '()))))
-
-   (services
-    (append (if (equal? (assq-ref settings 'audio) "pipewire")
-                (list (service home-dbus-service-type)
-                      (service home-pipewire-service-type))
-                '())
-            (list (service home-files-service-type
-                           `((".xinitrc"
-                              ,(plain-file "xinitrc"
-                                           (string-append "exec " session
-                                                          "\n"))))))))))
+;; Programs are in configuration.scm.  There, the NVIDIA driver replaces Mesa in
+;; the whole system at once.  A home environment with its own replacement makes
+;; Guix compute forever when most packages are still missing, as in a new system.
+(home-environment
+  (services
+   (append (if (equal? (assq-ref settings 'audio) "pipewire")
+               (list (service home-dbus-service-type)
+                     (service home-pipewire-service-type))
+               '())
+           (list (service home-files-service-type
+                          `((".xinitrc"
+                             ,(plain-file "xinitrc"
+                                          (string-append "exec " session
+                                                         "\n")))))))))
