@@ -23,8 +23,6 @@ USER = "alice"
 KEYS = {" ": "spc", "\n": "ret", "/": "slash", "-": "minus", ".": "dot",
         ">": "shift-dot", "<": "shift-comma", "&": "shift-7", ";": "semicolon"}
 
-HANGS = []                              # machines that did not shut down
-
 
 class Machine:
     """A QEMU virtual machine with a shell on its serial port."""
@@ -39,7 +37,7 @@ class Machine:
         command = [
             "qemu-system-x86_64", "-machine", "q35,accel=kvm", "-cpu", "host",
             "-smp", str(os.cpu_count()), "-m", "10G", "-display", "none",
-            "-vga", "std", "-nic", "user,model=virtio-net-pci",
+            "-no-reboot", "-vga", "std", "-nic", "user,model=virtio-net-pci",
             "-drive", f"if=pflash,format=raw,readonly=on,file={code}",
             "-drive", f"if=pflash,format=raw,file={variables}",
             "-qmp", f"unix:{qmp},server,nowait",
@@ -106,9 +104,6 @@ class Machine:
                 chunk = self.serial.recv(65536)
             except TimeoutError:
                 chunk = b""
-            else:
-                if not chunk:
-                    raise OSError("the machine stopped")
             self.log.write(chunk)
             self.log.flush()
             # Search only the new data: an installation prints a lot.
@@ -151,35 +146,15 @@ class Machine:
             raise RuntimeError(f"{command!r} failed")
         return output
 
-    def power_off(self):
-        """Shut down.  If that hangs, record why, and go on with the test."""
-        self.serial.sendall(
-            b"echo 1 >/proc/sys/kernel/sysrq; echo 7 >/proc/sys/kernel/printk\n"
-            b"tail -n0 -f /var/log/messages &\n"
-            b"(trap '' TERM HUP; while sleep 3; do date; "
-            b"ps -eo pid,ppid,stat,wchan:20,args | grep -v ' \\['; done) &\n"
-            b"sync; herd stop root\n")
+    def restart(self):
+        """Restart the system, which ends QEMU because of '-no-reboot'."""
+        self.serial.sendall(b"sync; herd stop root\n")
         try:
-            self.read_until(rb"never printed", 120)
-        except (TimeoutError, OSError):
-            pass
-        try:
-            self.process.wait(1)
-            return
+            self.process.wait(180)
         except subprocess.TimeoutExpired:
-            pass
-        print(f"{self.name}: did not shut down", flush=True)
-        HANGS.append(self.name)
-        for console in "f1", "f3", "f12":
-            self.press("ctrl", "alt", console)
-            time.sleep(2)
             self.screenshot()
-        for key in "w", "t":                    # blocked tasks, all tasks
-            self.press("alt", "sysrq", key)
-            time.sleep(3)
-            self.screenshot()
-        self.process.kill()
-        self.process.wait()
+            self.process.kill()
+            raise
 
 
 def main(iso, code, variables, work):
@@ -201,7 +176,7 @@ def main(iso, code, variables, work):
     live.run(f"printf '{answers}' | /etc/system-config/install.sh "
              "/dev/vda /dev/vdb /dev/vdc 2>&1 | cat; test ${PIPESTATUS[1]} = 0",
              3 * 3600)
-    live.power_off()
+    live.restart()
 
     def boot(name):
         machine = Machine(work, name, disks, code, variables)
@@ -224,7 +199,7 @@ def main(iso, code, variables, work):
             system.run(f"echo kept > /home/{USER}/file; echo kept > /storage/file")
         system.run(f"grep kept /home/{USER}/file /storage/file")
         system.run("herd status")
-        system.power_off()
+        system.restart()
 
     system = boot("before-damage")
     system.run("dd if=/dev/zero of=/dev/vda3 bs=1M count=8 conv=fsync; "
@@ -235,9 +210,7 @@ def main(iso, code, variables, work):
     system = boot("without-pool")
     system.run("test $(findmnt -no FSTYPE /home) = ext4")
     system.run("herd status")
-    system.power_off()
-    if HANGS:
-        sys.exit(f"install-vm: did not shut down: {', '.join(HANGS)}")
+    system.restart()
     print("install-vm: OK")
 
 

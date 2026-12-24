@@ -10,10 +10,9 @@ GNU Guix System and Guix Home configuration for a gaming desktop.
 - **Gaming**: Steam, Wine, MangoHud, GameMode, Vulkan
 - **X11 without a display manager**: log in on a tty, run `startx`
 
-> **Status: builds, but not installed yet.** The system, home environment and ISO
-> build with Guix, but none of them has been booted or run.
-> `install.sh` wipes the given disks, so try it in a virtual machine first.
-> See the [to-do list](#to-do).
+> **Status: installs in a virtual machine, not tried on real hardware yet.**
+> NVIDIA, `startx` and Steam are untested. `install.sh` wipes the given disks, so
+> back up their contents first.
 
 ## Files
 
@@ -94,6 +93,7 @@ a virtual machine and boots the result (`tests/install-vm.py`).
   kernels right away.
 - GRUB reads the passphrase with the US keyboard layout, and supports only
   PBKDF2 for LUKS2, which is weaker than Argon2. Use a long passphrase.
+
 ## To do
 
 Before the first real install:
@@ -101,8 +101,8 @@ Before the first real install:
 - [x] Build the system: `guix system build configuration.scm`
 - [x] Build the home environment: `guix home build home.scm`
 - [x] Build the ISO: `guix system image -t iso9660 live.scm`
-- [ ] Run `install.sh` from the ISO in a UEFI virtual machine
-- [ ] Confirm that the installed system asks for the passphrase once, mounts
+- [x] Run `install.sh` from the ISO in a UEFI virtual machine
+- [x] Confirm that the installed system asks for the passphrase once, mounts
       `/home` and `/storage`, and boots
 - [ ] On real hardware, confirm that `startx` works with the NVIDIA driver and
       that Steam starts
