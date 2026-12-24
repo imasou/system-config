@@ -26,7 +26,9 @@
              (nongnu system linux-initrd)       ;microcode-initrd
              (nonguix channels)                 ;%nonguix-keys, %nonguix-substitute-urls
              (nonguix transformations)          ;nonguix-transformation-nvidia
+             (guix build-system trivial)
              ((guix describe) #:select (current-profile))
+             (guix packages)
              ((guix utils) #:select (current-source-directory))
              (ice-9 match)
              (srfi srfi-1))
@@ -95,10 +97,49 @@ fi
 "))))
         '())))
 
+;; The session of the glasses window manager on the stream compositor, for the
+;; login screens and for `startx' (see home.scm).
+(define glasses-session
+  (let ((glasses (specification->package "glasses"))
+        (stream (specification->package "stream")))
+    (package
+      (inherit glasses)
+      (name "glasses-session")
+      (source #f)
+      (build-system trivial-build-system)
+      (arguments
+       (list
+        #:builder
+        (with-imported-modules '((guix build utils))
+          #~(begin
+              (use-modules (guix build utils))
+              (let ((program (string-append #$output "/bin/glasses-session"))
+                    (sessions (string-append #$output "/share/xsessions")))
+                (mkdir-p (dirname program))
+                (mkdir-p sessions)
+                ;; The Vulkan backend of stream does not work with the NVIDIA
+                ;; driver yet.
+                (call-with-output-file program
+                  (lambda (port)
+                    (format port "#!~a~%~a --backend=xrender &~%exec ~a~%"
+                            #$(file-append bash-minimal "/bin/sh")
+                            #$(file-append stream "/bin/stream")
+                            #$(file-append glasses "/bin/glasses"))))
+                (chmod program #o755)
+                (call-with-output-file (string-append sessions
+                                                      "/glasses.desktop")
+                  (lambda (port)
+                    (format port "[Desktop Entry]~%Type=Application~%~
+Name=glasses~%Comment=Tiling window manager~%Exec=~a~%" program))))))))
+      (native-inputs '())
+      (inputs '())
+      (synopsis "Session of glasses on the stream compositor"))))
+
 ;; The desktops that settings.scm can name: the service of a desktop environment,
 ;; or the packages of a window manager.
 (define %desktops
   `(("none")
+    ("glasses" ,glasses-session "glasses" "stream" "wezterm" "dmenu")
     ("gnome" ,(service gnome-desktop-service-type))
     ("plasma" ,(service plasma-desktop-service-type))
     ("xfce" ,(service xfce-desktop-service-type))
@@ -122,7 +163,8 @@ fi
 
 (define desktop-services (filter service? %desktop))
 (define desktop-packages
-  (map specification->package (filter string? %desktop)))
+  (append (filter package? %desktop)
+          (map specification->package (filter string? %desktop))))
 
 (define %xorg
   (xorg-configuration

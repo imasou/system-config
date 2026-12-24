@@ -11,7 +11,7 @@ whole-disk  Run install.sh on one system disk and two storage disks, encrypted a
             the installed system, and check its users and file systems.  Then check
             that it still boots without the ZFS pools.
 beside      Install into an existing partition, next to another system, without
-            encryption and ZFS.
+            encryption and ZFS, and start glasses with startx.
 
 The servers of the Guix source code are blocked, because installing must work
 without them.  Needs KVM, qemu-system-x86 and network access.
@@ -296,6 +296,15 @@ def install_beside(*arguments):
     system.run("grep other /efi/EFI/BOOT/BOOTX64.EFI")
     system.run("mount /dev/vda2 /mnt && grep other /mnt/EFI/BOOT/BOOTX64.EFI")
     check_system(system)
+    # Start the default desktop from a text console.
+    system.press("ctrl", "alt", "f3")
+    time.sleep(2)
+    for line in USER, PASSWORD, "startx":
+        system.type(f"{line}\n")
+        time.sleep(4)
+    time.sleep(20)
+    system.screenshot()
+    system.run(f"pgrep -u {USER} -x glasses && pgrep -u {USER} -x stream")
     system.restart()
 
 

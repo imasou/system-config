@@ -4,8 +4,8 @@
  (timezone . "Europe/Berlin")
  (locale . "en_US.utf8")
  (keyboard-layout "us")                 ;layout, and optionally a variant
- (desktop . "none")                     ;see %desktops in configuration.scm
- (login-screen . "none")                ;"gdm", "sddm", "lightdm" or "none"
+ (desktop . "glasses")                  ;see %desktops in configuration.scm
+ (login-screen . "lightdm")             ;"gdm", "sddm", "lightdm" or "none"
  (graphics . "nvidia")                  ;"nvidia", "nvidia-open" or "mesa"
  (audio . "pipewire")                   ;"pipewire", "pulseaudio" or "none"
  ;; Any of bluetooth, printing, firewall, power, zram, ssh, fonts, gaming and

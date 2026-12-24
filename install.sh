@@ -184,12 +184,13 @@ prepare_disks() { # directory with the answers
     partition_system_disk
     removable='#t'
   else
-    # shellcheck disable=SC2086  # HOME_PARTITION may be empty
-    wipefs -a "$ROOT" $HOME_PARTITION
     name_partition "$ROOT" "$UNFINISHED"
   fi
   [[ -b $ESP && -b $ROOT && ( $HOME_ON != zfs || -b $HOME_PARTITION ) ]] \
     || die "partitions did not appear"
+  # An earlier file system can start where a new partition does.
+  # shellcheck disable=SC2086  # HOME_PARTITION may be empty
+  wipefs -a "$ROOT" $HOME_PARTITION
 
   device=$ROOT
   if [[ -n $ENCRYPT ]]; then

@@ -21,7 +21,8 @@
 
 ;; What `startx' runs when there is no login screen.
 (define session
-  (or (assoc-ref '(("i3" . "i3") ("awesome" . "awesome") ("bspwm" . "bspwm")
+  (or (assoc-ref '(("glasses" . "glasses-session")
+                   ("i3" . "i3") ("awesome" . "awesome") ("bspwm" . "bspwm")
                    ("openbox" . "openbox-session") ("qtile" . "qtile start")
                    ("xfce" . "startxfce4") ("mate" . "mate-session")
                    ("lxqt" . "startlxqt") ("plasma" . "startplasma-x11")

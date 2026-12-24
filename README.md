@@ -19,7 +19,7 @@ GNU Guix System and Guix Home configuration for a gaming desktop.
 
 | File | Purpose |
 |------|---------|
-| `channels.scm` | Channels: official Guix and nonguix, pinned |
+| `channels.scm` | Channels: official Guix, nonguix, glasses and stream, pinned |
 | `configuration.scm` | Operating system: disks, ZFS, NVIDIA, services |
 | `settings.scm`, `disks.scm` | Settings of one machine, written by the installer; see `examples/` |
 | `home.scm` | Programs, PipeWire and `~/.xinitrc` of every user |
@@ -48,9 +48,13 @@ once. The key for the pools is in `/etc/zfs/passphrase` on the encrypted root,
 and is the same passphrase, so the pools can also be unlocked on another
 machine. If a pool is missing, the system still boots, without its files.
 
-The only channel besides official Guix is
-[nonguix](https://gitlab.com/nonguix/nonguix), for the NVIDIA driver, Steam, the
-kernel and firmware. `guix pull` checks the signatures of both.
+Besides official Guix, there are three channels.
+[nonguix](https://gitlab.com/nonguix/nonguix) has the NVIDIA driver, Steam, the
+kernel and firmware. [glasses](https://github.com/imasou/glasses) and
+[stream](https://github.com/imasou/stream) are the default window manager and its
+compositor, which are built on your computer. `guix pull` checks the signatures of
+Guix and nonguix. The other two have none, so it warns about them; their pinned
+commits fix their content.
 
 ## Usage
 

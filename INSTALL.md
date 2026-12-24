@@ -30,7 +30,7 @@ download servers, and you have typed `erase`.
    | Host name | Name of the computer on the network |
    | Users | One or more, with passwords. Administrators can use `sudo` |
    | Root password | Off by default, because administrators do not need it |
-   | Desktop | A desktop environment, a window manager, or none |
+   | Desktop | The [glasses](https://github.com/imasou/glasses) window manager by default; or another one, a desktop environment, or none |
    | Login screen | With `none`, log in as text and start the desktop by hand |
    | Graphics | Chosen from your hardware; change it if you like |
    | Audio | PipeWire, PulseAudio or none |

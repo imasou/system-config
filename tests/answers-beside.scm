@@ -4,7 +4,7 @@
  (timezone . "UTC")
  (locale . "en_US.utf8")
  (keyboard-layout "us")
- (desktop . "i3")
+ (desktop . "glasses")
  (login-screen . "none")
  (graphics . "mesa")
  (audio . "pulseaudio")

@@ -48,8 +48,8 @@
     (timezone . "UTC")
     (locale . "en_US.utf8")
     (keyboard-layout "us")              ;layout, and optionally a variant
-    (desktop . "none")                  ;these are explained in configuration.scm
-    (login-screen . "none")
+    (desktop . "glasses")               ;these are explained in configuration.scm
+    (login-screen . "lightdm")
     (graphics . #f)                     ;#f: choose by the hardware
     (audio . "pipewire")
     (features "firewall" "zram" "fonts" "gaming")
@@ -89,7 +89,8 @@
 ;;;
 
 (define %desktops
-  '(("none" . "no desktop, only a terminal")
+  '(("glasses" . "tiling window manager with the stream compositor, X11")
+    ("none" . "no desktop, only a terminal")
     ("gnome" . "GNOME, a complete desktop")
     ("plasma" . "KDE Plasma, a complete desktop")
     ("xfce" . "Xfce, a light desktop")
@@ -1002,6 +1003,7 @@ German in Germany.  Press the first letter to jump."
                 (match desktop
                   ("none" "none")
                   ("gnome" "gdm")
+                  ("glasses" "lightdm")
                   (_ "sddm"))))
      (answer! 'desktop desktop))))
 
