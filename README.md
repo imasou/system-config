@@ -4,49 +4,57 @@
 
 GNU Guix System and Guix Home configuration for a gaming desktop.
 
-- **Encrypted ZFS root**: native ZFS encryption, passphrase asked at boot
+- **Encrypted disks, one passphrase**: ext4 for the system, ZFS for `/home` and
+  any extra disks
 - **NVIDIA proprietary driver** via the [nonguix](https://gitlab.com/nonguix/nonguix) channel
 - **Gaming**: Steam, Wine, MangoHud, GameMode, Vulkan
 - **X11 without a display manager**: log in on a tty, run `startx`
 
-> **Status: builds, but not installed yet.** The system, home environment and ISO
-> build with Guix, but none of them has been booted or run.
-> `install.sh` wipes the target disk, so try it in a virtual machine first.
-> See the [to-do list](#to-do).
+> **Status: installs in a virtual machine, not tried on real hardware yet.**
+> NVIDIA, `startx` and Steam are untested. `install.sh` wipes the given disks, so
+> back up their contents first.
 
 ## Files
 
 | File | Purpose |
 |------|---------|
-| `channels.scm` | Channels: Guix (ZFS fork), nonguix, rosenthal |
-| `configuration.scm` | Operating system: ZFS, NVIDIA, limine, services |
+| `channels.scm` | Channels: official Guix and nonguix, pinned |
+| `configuration.scm` | Operating system: disks, ZFS, NVIDIA, services |
 | `home.scm` | User packages, PipeWire, `~/.xinitrc` |
-| `install.sh` | Installer to run inside the live ISO; wipes the target disk |
+| `install.sh` | Installer to run inside the live ISO; wipes the given disks |
 | `live.scm` | Live installer ISO with ZFS and this repository built in |
 | `deploy.scm` | Optional `guix deploy` to a remote machine |
 | `.github/` | Workflow that builds the configurations on GitHub Actions |
-| `tests/` | `tests/fill-config.sh` checks the installer's config filling |
+| `tests/` | Checks of the installer, including an install in a virtual machine |
 
-## Why these channels
+## Disk layout
 
-Upstream Guix cannot boot from ZFS yet. ZFS root support is in review as
-[guix/guix#8346](https://codeberg.org/guix/guix/pulls/8346). Until it is merged,
-`channels.scm` pulls Guix from the PR author's fork, which needs
-`--disable-authentication`. The
-[rosenthal](https://codeberg.org/hako/rosenthal) channel provides the limine
-bootloader. Limine boots kernel images stored on the unencrypted EFI partition,
-so the bootloader never has to read the encrypted pool. The setup follows the
-`dorphine` machine in [hako/testament](https://codeberg.org/hako/testament).
+| Where | File system | Contents |
+|-------|-------------|----------|
+| System disk, 1 GiB | FAT | GRUB |
+| System disk, 150 GiB by default | ext4 on LUKS2 | `/`, including `/gnu/store` |
+| System disk, the rest | ZFS pool `ssd`, encrypted | `/home` |
+| Other disks, if any | ZFS pool `storage`, encrypted | `/storage` |
+
+Guix cannot boot from ZFS yet, so the system is on ext4 and Guix's own
+generations take the place of snapshots there. GRUB asks for the passphrase
+once. The key for the pools is in `/etc/zfs/passphrase` on the encrypted root,
+and is the same passphrase, so the pools can also be unlocked on another
+machine. If a pool is missing, the system still boots, without its files.
+
+The only channel besides official Guix is
+[nonguix](https://gitlab.com/nonguix/nonguix), for the NVIDIA driver, Steam, the
+kernel and firmware. `guix pull` checks the signatures of both.
 
 ## Usage
 
 New install: build the ISO, boot it, and run
-`/etc/system-config/install.sh /dev/DISK`. See [INSTALL.md](INSTALL.md).
+`/etc/system-config/install.sh /dev/SYSTEM-DISK [/dev/OTHER-DISK ...]`. See [INSTALL.md](INSTALL.md).
 
 Existing system, from this directory:
 
 ```bash
-guix pull -C channels.scm --disable-authentication
+guix pull -C channels.scm
 sudo guix system reconfigure configuration.scm
 guix home reconfigure home.scm
 ```
@@ -61,9 +69,8 @@ package versions. To update, replace each `commit` with the latest one of its
 branch, then pull and reconfigure as above:
 
 ```bash
-git ls-remote https://codeberg.org/hako/guix.git trunk
+git ls-remote https://git.guix.gnu.org/guix.git master
 git ls-remote https://gitlab.com/nonguix/nonguix master
-git ls-remote https://codeberg.org/hako/rosenthal.git trunk
 ```
 
 ## Automated builds
@@ -75,14 +82,17 @@ pushes to `main` and on pull requests, with example values in place of
 summary lists the channel commits used. Nothing built is published, because the
 ZFS module may not be distributed in binary form.
 
+When started by hand with `install-test`, the workflow also runs `install.sh` in
+a virtual machine and boots the result (`tests/install-vm.py`).
+
 ## Known limitations
 
-- `guix system roll-back` and `switch-generation` do not update the limine
-  menu. Pick an older generation from the boot menu instead.
 - The ZFS kernel module may not be distributed in binary form, so it is always
   built locally.
-- The default kernel is nonguix's `linux-lts`, which ZFS supports. To use the
-  CachyOS kernel (Zen 4 CPUs only), see the comment in `configuration.scm`.
+- The default kernel is nonguix's `linux-lts`, because ZFS does not support new
+  kernels right away.
+- GRUB reads the passphrase with the US keyboard layout, and supports only
+  PBKDF2 for LUKS2, which is weaker than Argon2. Use a long passphrase.
 
 ## To do
 
@@ -91,9 +101,9 @@ Before the first real install:
 - [x] Build the system: `guix system build configuration.scm`
 - [x] Build the home environment: `guix home build home.scm`
 - [x] Build the ISO: `guix system image -t iso9660 live.scm`
-- [ ] Run `install.sh` from the ISO in a UEFI virtual machine
-- [ ] Confirm that the installed system asks for the passphrase, imports the
-      pool and boots
+- [x] Run `install.sh` from the ISO in a UEFI virtual machine
+- [x] Confirm that the installed system asks for the passphrase once, mounts
+      `/home` and `/storage`, and boots
 - [ ] On real hardware, confirm that `startx` works with the NVIDIA driver and
       that Steam starts
 
@@ -101,12 +111,6 @@ Improvements:
 
 - [ ] Choose a window manager and start it from `.xinitrc` in `home.scm`
 - [ ] Set the root and user passwords in `install.sh` instead of at first boot
-- [ ] Pin channel commits once a working set is known
-
-Waiting on others:
-
-- [ ] Return to the official Guix channel, with authentication, once
-      [guix/guix#8346](https://codeberg.org/guix/guix/pulls/8346) is merged
 
 ## License
 
