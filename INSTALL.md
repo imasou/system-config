@@ -2,11 +2,17 @@
 
 `install.sh` does the whole installation. **It wipes every disk you give it.**
 
-1. **Build the live ISO** on any Guix machine, and write it to a USB stick. It
-   includes ZFS and this repository, in `/etc/system-config`.
+1. **Get the live ISO.** It includes ZFS and this repository, in
+   `/etc/system-config`. On GitHub, open Actions > Build > Run workflow, and
+   download `live-iso` from the finished run. Or build it on a Guix machine:
    ```bash
    guix pull -C channels.scm
    guix system image -t iso9660 live.scm
+   ```
+   Unzip the download, find the USB stick with `lsblk -o NAME,SIZE,MODEL`, and
+   write the ISO to it. **This wipes the stick.**
+   ```bash
+   sudo dd if=live.iso of=/dev/sdX bs=4M status=progress conv=fsync
    ```
 2. **Boot it in UEFI mode**, with Secure Boot turned off, and connect to the
    network. If the graphical Guix installer appears, leave it and switch to a

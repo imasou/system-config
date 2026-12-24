@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# Builds the system, the home environment and the live ISO.  Nothing built
-# here is published: the ZFS module may not be distributed in binary form.
+# Builds the system, the home environment and the live ISO.  When
+# started by hand, it also saves the live ISO for download.
 name: Build
 
 on:
@@ -12,6 +12,10 @@ on:
     paths: ['**.scm', install.sh, '.github/**']
   workflow_dispatch:
     inputs:
+      save-iso:
+        description: Save the live ISO for download
+        type: boolean
+        default: true
       install-test:
         description: Install from the live ISO in a virtual machine
         type: boolean
@@ -50,7 +54,7 @@ jobs:
                   git fetch --quiet --depth=1 origin "$base" || base= ;;
             *) base= ;;
           esac
-          # The ISO is thrown away, so do not spend time compressing it.
+          # Not compressed, which saves time.
           builds='[
             {"name": "system", "command": "system build configuration.scm"},
             {"name": "home", "command": "home build home.scm"},
@@ -141,6 +145,20 @@ jobs:
             ABCD-1234 user guix-desktop Europe/Berlin
       - name: Build
         run: guix ${{ matrix.command }} --verbosity=1
+      - name: Prepare the live ISO for download
+        if: inputs.save-iso && matrix.name == 'live ISO'
+        run: |
+          cp -L result live.iso
+          sha256sum live.iso | tee -a "$GITHUB_STEP_SUMMARY"
+          ls -lh live.iso
+      - name: Save the live ISO
+        if: inputs.save-iso && matrix.name == 'live ISO'
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: live-iso
+          path: live.iso
+          retention-days: 3
+          if-no-files-found: error
       - name: Install in a virtual machine
         if: inputs.install-test && matrix.name == 'live ISO'
         run: |
