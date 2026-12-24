@@ -101,9 +101,7 @@ jobs:
           mv ~/.cache/guix guix-cache/user-cache
           du -sh guix-cache/*
       - name: Show the channel commits
-        run: |
-          { echo '```scheme'; cat guix-cache/channels.scm; echo '```'; } |
-            tee -a "$GITHUB_STEP_SUMMARY"
+        run: cat guix-cache/channels.scm
 
   build:
     needs: channels
@@ -113,6 +111,10 @@ jobs:
       matrix:
         include: ${{ fromJSON(needs.channels.outputs.builds) }}
     name: ${{ matrix.name }}
+    # Each output is set by one of the builds only.
+    outputs:
+      versions: ${{ steps.versions.outputs.versions }}
+      iso-sha256: ${{ steps.iso.outputs.sha256 }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Install Guix
@@ -145,11 +147,19 @@ jobs:
             ABCD-1234 user guix-desktop Europe/Berlin
       - name: Build
         run: guix ${{ matrix.command }} --verbosity=1
+      - name: List the package versions
+        id: versions
+        if: matrix.name == 'system'
+        run: |
+          versions=$(guix repl -- .github/versions.scm)
+          echo "versions=$versions" | tee -a "$GITHUB_OUTPUT"
       - name: Prepare the live ISO for download
+        id: iso
         if: inputs.save-iso && matrix.name == 'live ISO'
         run: |
           cp -L result live.iso
-          sha256sum live.iso | tee -a "$GITHUB_STEP_SUMMARY"
+          sha256=$(sha256sum live.iso | cut -d ' ' -f 1)
+          echo "sha256=$sha256" | tee -a "$GITHUB_OUTPUT"
           ls -lh live.iso
       - name: Save the live ISO
         if: inputs.save-iso && matrix.name == 'live ISO'
@@ -192,3 +202,21 @@ jobs:
       - name: Disk usage
         if: always()
         run: df -h /
+
+  # Show the results, downloads and versions on the page of the run.
+  summary:
+    needs: [channels, build]
+    if: always()
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read                     # list the jobs and artifacts
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - name: Write the summary
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+          VERSIONS: ${{ needs.build.outputs.versions }}
+          ISO_SHA256: ${{ needs.build.outputs.iso-sha256 }}
+        run: python3 .github/summary.py | tee -a "$GITHUB_STEP_SUMMARY"
