@@ -4,7 +4,9 @@
 
 Reads the jobs and artifacts of the run with `gh', the channel commits from
 channels.scm, and from the environment (all optional) VERSIONS, a JSON object
-of package versions, and ISO_SHA256.
+of package versions; LIVE_SHA256 and OFFLINE_SHA256, JSON objects of checksums by
+file name; and PROVIDED, the checksum and address of the file that the offline
+ISO needs from the user.
 """
 
 import json
@@ -19,10 +21,14 @@ SITE = f"https://github.com/{REPOSITORY}"
 RESULTS = {"success": "✅ Passed", "failure": "❌ Failed",
            "cancelled": "⚪ Cancelled", "skipped": "⚪ Skipped"}
 JOBS = {"channels": "Guix and channels", "system": "System",
-        "home": "Home environment", "live ISO": "Live ISO"}
-ARTIFACTS = {"live-iso": "Live installer ISO, zipped",
-             "install-test": "Logs and screenshots of the install test"}
-INSTALL_STEP = "Install in a virtual machine"
+        "home": "Home environment", "live ISO": "Live and netboot ISO",
+        "offline ISO": "Offline ISO"}
+ARTIFACTS = {"live-iso": "Regular installer: downloads the system while installing",
+             "netboot-iso": "Small installer: loads the live ISO over a wired network",
+             "offline-iso": "Installer that needs no network",
+             "install-test": "Logs and screenshots of the live and netboot tests",
+             "offline-install-test": "Logs and screenshots of the offline test"}
+INSTALL_STEP = "Test in virtual machines"
 
 
 def api(path):
@@ -103,11 +109,12 @@ def main():
               f"[Build]({SITE}/actions/workflows/build.yml) and choose "
               "**Run workflow**.\n")
 
-    if any(artifact["name"] == "live-iso" for artifact in artifacts):
-        print(f"""### Use the live ISO
+    if any(artifact["name"].endswith("-iso") for artifact in artifacts):
+        print(f"""### Use an ISO
 
-Find the USB stick (8 GB or more) with `lsblk -o NAME,SIZE,MODEL`, and put its
-name in place of `sdX`. **This erases the stick.**
+Find the USB stick (16 GB or more for the offline ISO, 4 GB for the others) with
+`lsblk -o NAME,SIZE,MODEL`, and put its name in place of `sdX`. **This erases the
+stick.** Replace `live` with `netboot` or `offline` for the other ISOs.
 
 ```bash
 unzip live-iso.zip
@@ -116,8 +123,17 @@ sudo dd if=live.iso of=/dev/sdX bs=4M status=progress conv=fsync
 
 Then continue with step 2 of [INSTALL.md]({SITE}/blob/{commit}/INSTALL.md).
 """)
-        if os.environ.get("ISO_SHA256"):
-            print(f"SHA-256 of `live.iso`: `{os.environ['ISO_SHA256']}`\n")
+        sums = {**json.loads(os.environ.get("LIVE_SHA256") or "{}"),
+                **json.loads(os.environ.get("OFFLINE_SHA256") or "{}")}
+        if sums:
+            print(table(["File", "SHA-256"],
+                        [[f"`{name}`", f"`{value}`"]
+                         for name, value in sums.items()]))
+        if os.environ.get("PROVIDED"):
+            checksum, url = os.environ["PROVIDED"].split()
+            print("To install the NVIDIA driver from the offline ISO, also put "
+                  f"[this file from NVIDIA]({url}) on another USB stick "
+                  f"(SHA-256 `{checksum}`).\n")
 
     print("## Results\n")
     print(table(["Build", "Result", "Time"], results(jobs)))

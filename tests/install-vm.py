@@ -2,9 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Install from the live ISO in a virtual machine, then check the result.
 
-Usage: install-vm.py ISO OVMF_CODE OVMF_VARS WORK-DIRECTORY [SCENARIO...]
-
-Runs both scenarios by default:
+Usage: install-vm.py ISO OVMF_CODE OVMF_VARS WORK-DIRECTORY SCENARIO...
 
 whole-disk  Run install.sh on one system disk and two storage disks, encrypted and
             with ZFS.  Cut the power during the installation and continue it, boot
@@ -12,11 +10,18 @@ whole-disk  Run install.sh on one system disk and two storage disks, encrypted a
             that it still boots without the ZFS pools.
 beside      Install into an existing partition, next to another system, without
             encryption and ZFS, and start glasses with startx.
+offline     Install the NVIDIA driver from the offline ISO, without a network.
+            NVIDIA_INSTALLER must name the file that the offline ISO asks for.
+netboot     Start the netboot ISO, and let it load the live ISO named by LIVE_ISO
+            from a web server.
 
 The servers of the Guix source code are blocked, because installing must work
-without them.  Needs KVM, qemu-system-x86 and network access.
+without them.  Needs KVM, qemu-system-x86 and network access, and mtools for the
+scenario offline.
 """
 
+import functools
+import http.server
 import json
 import os
 import re
@@ -24,6 +29,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import threading
 import time
 
 PASSPHRASE = "correct horse"            # these are from credentials.scm
@@ -34,13 +40,15 @@ INSTALL = "/etc/system-config/install.sh"
 TESTS = "/etc/system-config/tests"
 KEYS = {" ": "spc", "\n": "ret", "/": "slash", "-": "minus", ".": "dot",
         '"': "shift-apostrophe",
-        ">": "shift-dot", "<": "shift-comma", "&": "shift-7", ";": "semicolon"}
+        ">": "shift-dot", "<": "shift-comma", "&": "shift-7", ";": "semicolon",
+        ":": "shift-semicolon"}
 
 
 class Machine:
     """A QEMU virtual machine with a shell on its serial port."""
 
-    def __init__(self, work, name, disks, code, variables, iso=None):
+    def __init__(self, work, name, disks, code, variables, iso=None,
+                 network=True):
         self.work, self.name, self.shots = work, name, 0
         self.log = open(f"{work}/{name}.log", "wb")
         qmp, serial = f"{work}/qmp", f"{work}/serial"
@@ -50,7 +58,8 @@ class Machine:
         command = [
             "qemu-system-x86_64", "-machine", "q35,accel=kvm", "-cpu", "host",
             "-smp", str(os.cpu_count()), "-m", "10G", "-display", "none",
-            "-no-reboot", "-vga", "std", "-nic", "user,model=virtio-net-pci",
+            "-no-reboot", "-vga", "std",
+            "-nic", "user,model=virtio-net-pci" if network else "none",
             "-drive", f"if=pflash,format=raw,readonly=on,file={code}",
             "-drive", f"if=pflash,format=raw,file={variables}",
             "-qmp", f"unix:{qmp},server,nowait",
@@ -183,20 +192,23 @@ class Scenario:
             subprocess.run(["qemu-img", "create", "-q", "-f", "qcow2",
                             self.disks[-1], size], check=True)
 
-    def boot_live(self, name):
+    def boot_live(self, name, network=True):
         machine = Machine(self.work, name, self.disks, self.code,
-                          self.variables, self.iso)
+                          self.variables, self.iso, network)
         time.sleep(60)
         machine.screenshot()            # the first console shows the installer
         machine.shell("f3", ["", SERIAL_SHELL], 300)
+        if not network:
+            return machine
         machine.run("rm /etc/hosts; echo '127.0.0.1 localhost git.guix.gnu.org "
                     "codeberg.org' > /etc/hosts")
         machine.run("for i in $(seq 60); do getent hosts ci.guix.gnu.org && "
                     "break; sleep 2; done", 180)
         return machine
 
-    def boot(self, name, passphrase=None):
-        machine = Machine(self.work, name, self.disks, self.code, self.variables)
+    def boot(self, name, passphrase=None, network=True):
+        machine = Machine(self.work, name, self.disks, self.code, self.variables,
+                          network=network)
         time.sleep(25)
         machine.screenshot()
         if passphrase:
@@ -213,7 +225,7 @@ def options(name):
             f"--credentials={TESTS}/credentials.scm")
 
 
-def check_system(system):
+def check_system(system, network=True):
     """Check what does not depend on the disks."""
     system.run(f"test $(stat -c %U /home/{USER}) = {USER}")
     system.run("grep -q '^root:!:' /etc/shadow && id bob")
@@ -221,8 +233,9 @@ def check_system(system):
     system.run(f"test -e /home/{USER}/.xinitrc && command -v alacritty")
     # The new system can be changed without downloading the channels.
     system.run("guix describe | grep nonguix")
-    system.run("guix system build --no-grafts "
-               "/etc/system-config/configuration.scm", 900)
+    if network:
+        system.run("guix system build --no-grafts "
+                   "/etc/system-config/configuration.scm", 900)
     system.run("herd status")
 
 
@@ -309,9 +322,79 @@ def install_beside(*arguments):
     system.restart()
 
 
+def install_offline(*arguments):
+    """Encrypted, with ZFS and the NVIDIA driver, without a network."""
+    scenario = Scenario(*arguments, ("80G",))
+    live = scenario.boot_live("live-without-file", network=False)
+    # It must notice the missing file before it changes the disk.
+    live.run(f"! {INSTALL} {options('answers-offline')} 2>&1", 600)
+    live.run("test -z \"$(lsblk -nro FSTYPE /dev/vda | tr -d '[:space:]')\"")
+    live.process.kill()
+    live.process.wait()
+
+    # A USB stick with the file.
+    stick = f"{scenario.work}/stick"
+    with open(stick, "wb") as image:
+        image.truncate(1 << 30)
+    file = os.environ["NVIDIA_INSTALLER"]
+    subprocess.run(["mformat", "-i", stick, "-F", "::"], check=True)
+    subprocess.run(["mcopy", "-i", stick, file,
+                    "::" + re.sub("^[a-z0-9]{32}-", "", os.path.basename(file))],
+                   check=True)
+    system_disks = list(scenario.disks)
+    scenario.disks.append(f"{stick}.qcow2")
+    subprocess.run(["qemu-img", "convert", "-O", "qcow2", stick,
+                    scenario.disks[-1]], check=True)
+    os.remove(stick)
+
+    live = scenario.boot_live("live", network=False)
+    live.run(f"{INSTALL} {options('answers-offline')} 2>&1 | cat; "
+             "test ${PIPESTATUS[0]} = 0", 3 * 3600)
+    live.restart()
+
+    scenario.disks = system_disks
+    system = scenario.boot("first-boot", PASSPHRASE, network=False)
+    system.run("test $(findmnt -no FSTYPE /home) = zfs")
+    system.run("modinfo -k $(uname -r) nvidia || "
+               "ls /run/booted-system/kernel/lib/modules/*/*/ | grep nvidia")
+    check_system(system, network=False)
+    system.restart()
+
+
+def netboot(iso, code, variables, work):
+    """Load the live ISO from a web server that the user types."""
+    live_iso = os.path.realpath(os.environ["LIVE_ISO"])
+    server = http.server.ThreadingHTTPServer(
+        ("127.0.0.1", 0),
+        functools.partial(http.server.SimpleHTTPRequestHandler,
+                          directory=os.path.dirname(live_iso)))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    scenario = Scenario(iso, code, variables, work, ())
+    machine = Machine(work, "netboot", [], code, scenario.variables, iso)
+    time.sleep(8)
+    machine.screenshot()
+    machine.press("end")                # the last menu entry asks for an address
+    machine.press("ret")
+    time.sleep(45)
+    machine.screenshot()
+    machine.type(f"http://10.0.2.2:{server.server_port}/"
+                 f"{os.path.basename(live_iso)}\n")
+    time.sleep(60)
+    machine.shell("f3", ["", SERIAL_SHELL], 600)
+    machine.run("test -x /etc/system-config/install.sh")
+    machine.run("findmnt / && losetup -a")
+    # The live system must set up the network again by itself.
+    machine.run("for i in $(seq 60); do getent hosts ci.guix.gnu.org && "
+                "break; sleep 2; done; getent hosts ci.guix.gnu.org", 180)
+    machine.run("herd status")
+    machine.process.kill()
+    machine.process.wait()
+
+
 def main(iso, code, variables, work, *names):
-    scenarios = {"whole-disk": install_whole_disk, "beside": install_beside}
-    for name in names or scenarios:
+    scenarios = {"whole-disk": install_whole_disk, "beside": install_beside,
+                 "offline": install_offline, "netboot": netboot}
+    for name in names:
         print(f"=== {name}", flush=True)
         scenarios[name](iso, code, variables, f"{work}/{name}")
         for disk in os.listdir(f"{work}/{name}"):

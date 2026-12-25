@@ -51,9 +51,15 @@ echo 'To run the installer again: /etc/system-config/install.sh'
 exec bash --login"))))
 
 (define live-services
-  (modify-services (operating-system-user-services installation-os)
+  (modify-services (remove (lambda (service)
+                             ;; Its other installer, which needs a second Guix.
+                             (eq? 'installer-program-profile
+                                  (service-type-name (service-kind service))))
+                           (operating-system-user-services installation-os))
     ;; Guix's own installer, which knows neither ZFS nor this configuration.
     (delete kmscon-service-type)
+    ;; Keeps a minimal system of its own on the ISO.
+    (delete gc-root-service-type)
     (guix-service-type
      config => (guix-configuration
                  (inherit config)
