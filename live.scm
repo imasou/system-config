@@ -87,9 +87,14 @@ exec bash --login"))))
                           `(("system-config"
                              ,(local-file "." "system-config"
                                           #:recursive? #t
+                                          ;; No history, and no links to
+                                          ;; previous builds: with those, no
+                                          ;; two builds would be the same.
                                           #:select?
                                           (lambda (file stat)
-                                            (not (string-suffix? "/.git" file)))))
+                                            (not (or (string-suffix? "/.git" file)
+                                                     (eq? 'symlink
+                                                          (stat:type stat)))))))
                             ;; The lists that the installer offers.
                             ("system-config-installer"
                              ,(primitive-load
