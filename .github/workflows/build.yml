@@ -48,6 +48,7 @@ jobs:
         env:
           EVENT: ${{ github.event_name }}
           BEFORE: ${{ github.event.before }}
+          SAVE: ${{ inputs.save-iso || inputs.release }}
         run: |
           set -euo pipefail
           # A pull request is checked out as a merge into its base branch.
@@ -67,8 +68,10 @@ jobs:
           ]'
           builds=${builds/TYPE/$type}
           if [[ $EVENT == workflow_dispatch ]]; then
-            builds=$(jq '. + [{"name": "offline ISO", "command":
-              "system image -t iso9660 --root=result offline.scm"}]' <<< "$builds")
+            # Compressing the offline ISO takes over an hour.
+            [[ $SAVE == true ]] || type=uncompressed-iso9660
+            builds=$(jq --arg type "$type" '. + [{"name": "offline ISO", "command":
+              "system image -t \($type) --root=result offline.scm"}]' <<< "$builds")
           fi
           # The live ISO is the slowest build: skip it if nothing it is built
           # from has changed.
