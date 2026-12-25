@@ -14,6 +14,19 @@
 (setlocale LC_ALL "en_US.utf8")
 (primitive-load "installer/menu.scm")
 
+;; The disks of this machine that have a mounted partition.
+(define disks-in-use
+  (filter-map (lambda (line)
+                (let* ((device (first (string-split line #\space)))
+                       (entry (string-append "/sys/class/block/"
+                                             (basename device))))
+                  (and (string-prefix? "/dev/" device)
+                       (file-exists? (string-append entry "/partition"))
+                       (string-append "/dev/" (basename
+                                               (dirname (readlink entry)))))))
+              (file-lines "/proc/self/mounts")))
+(define offered-disks (map disk-path (list-disks)))
+
 (define (disk path gib . rest)
   `(("path" . ,path) ("size" . ,(* gib (expt 1024 3))) ("type" . "disk")
     ("model" . "Test disk") ,@rest))
@@ -46,6 +59,9 @@
       result)))
 
 (test-begin "menu")
+
+(test-equal "disks with a mounted partition are not offered" '()
+  (lset-intersection string=? disks-in-use offered-disks))
 
 (test-equal "files of answers are complete" '() (with-state (problems)))
 

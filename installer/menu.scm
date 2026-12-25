@@ -375,9 +375,10 @@ disks in use."
           ((? vector? points) (any string? (vector->list points)))
           (_ #f))
         (any in-use? (children device))))
+  ;; Without NAME, lsblk does not list the partitions below their disk.
   (define output
     (command-output "lsblk" "--json" "--bytes" "--output"
-                    "PATH,SIZE,MODEL,TYPE,RO,FSTYPE,LABEL,\
+                    "NAME,PATH,SIZE,MODEL,TYPE,RO,FSTYPE,LABEL,\
 PARTTYPE,PTTYPE,MOUNTPOINTS"))
   (filter (lambda (disk)
             (and (string=? (field disk "type") "disk")
