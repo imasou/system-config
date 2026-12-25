@@ -4,11 +4,20 @@ The live ISO starts a guided installer. **It erases the disks you choose**, but
 only after you have answered everything, it has checked your settings and the
 download servers, and you have typed `erase`.
 
-1. **Get the live ISO.** On GitHub, open Actions > Build > Run workflow, and
-   download `live-iso` from the finished run. Or build it on a Guix machine:
+1. **Get an ISO:**
+
+   | ISO | Network | Notes |
+   |-----|---------|-------|
+   | `live.iso` | Wired or Wi-Fi | The regular installer |
+   | `netboot.iso` | Wired, or a phone that shares its connection over USB | Small. Loads `live.iso` into memory at every start, so it needs about 8 GB of memory |
+   | `offline.iso` | None | Has no gaming programs, extra packages or NVIDIA driver; see [below](#without-a-network) |
+
+   On GitHub, open Actions > Build > Run workflow, and download one from the
+   finished run. Or build it on a Guix machine:
    ```bash
    guix pull -C channels.scm
-   guix system image -t iso9660 live.scm
+   guix system image -t iso9660 live.scm        # or offline.scm
+   guix build -f netboot.scm
    ```
    Unzip the download, find the USB stick with `lsblk -o NAME,SIZE,MODEL`, and
    write the ISO to it. **This wipes the stick.**
@@ -49,6 +58,31 @@ The configuration is in `/etc/system-config`, with your answers in
 `settings.scm`. To change the desktop, the features or the packages, edit that
 file and run
 `sudo guix system reconfigure /etc/system-config/configuration.scm`.
+
+## Without a network
+
+The offline ISO installs every desktop and driver that the menu offers. It builds
+some parts on your computer, such as the ZFS module, which takes longer.
+
+NVIDIA's driver is not on it. If you want it, download the file that the installer
+names, which the page of the ISO's download also links, on another computer. Copy
+it to a second USB stick, not into a folder, and connect that stick before you
+choose Install. If the file is missing or damaged, the installer says so before it
+changes a disk.
+
+To add Steam or other packages later, connect the new system to a network, edit
+`settings.scm` and reconfigure.
+
+## With the netboot ISO
+
+Its menu loads the live ISO that was published with it. The last entry asks for an
+address instead, for example of a computer in your network that has `live.iso`:
+
+```bash
+python3 -m http.server      # then type http://ADDRESS-OF-THAT-COMPUTER:8000/live.iso
+```
+
+It accepts only the `live.iso` that was built together with it.
 
 ## Next to another system
 

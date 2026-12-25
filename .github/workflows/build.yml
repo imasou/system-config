@@ -205,6 +205,12 @@ jobs:
           if [[ $NAME == 'live ISO' ]]; then
             cp -L result iso/live.iso
             cp -L netboot-result iso/netboot.iso
+            # The licences of the firmware, for a release.
+            firmware=$(guix build -S -e '(@ (nongnu packages linux) linux-firmware)')
+            mkdir firmware
+            tar -xf "$firmware" -C firmware --strip-components=1 --wildcards \
+              '*/WHENCE' '*/LICEN[CS]E*'
+            tar -caf iso/firmware-licences.tar.gz firmware
           else
             cp -L result iso/offline.iso
           fi
@@ -212,7 +218,7 @@ jobs:
           echo "${NAME%% *}-sha256=$(jq -c . <<< "$sums")" | tee -a "$GITHUB_OUTPUT"
           ls -lh iso
       - name: Save the live ISO
-        if: inputs.save-iso && matrix.name == 'live ISO'
+        if: (inputs.save-iso || inputs.release) && matrix.name == 'live ISO'
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: live-iso
@@ -221,16 +227,18 @@ jobs:
           compression-level: 0
           if-no-files-found: error
       - name: Save the netboot ISO
-        if: inputs.save-iso && matrix.name == 'live ISO'
+        if: (inputs.save-iso || inputs.release) && matrix.name == 'live ISO'
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: netboot-iso
-          path: iso/netboot.iso
+          path: |
+            iso/netboot.iso
+            iso/firmware-licences.tar.gz
           retention-days: 3
           compression-level: 0
           if-no-files-found: error
       - name: Save the offline ISO
-        if: inputs.save-iso && matrix.name == 'offline ISO'
+        if: (inputs.save-iso || inputs.release) && matrix.name == 'offline ISO'
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: offline-iso
@@ -286,6 +294,42 @@ jobs:
       - name: Disk usage
         if: always()
         run: df -h /
+
+  # Publish the ISOs.  The address of live.iso is built into netboot.iso.
+  release:
+    needs: build                        # all of them, and their tests, passed
+    if: inputs.release
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write                   # create the release
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - name: Download the ISOs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download "$GITHUB_RUN_ID" --dir download \
+            -n live-iso -n netboot-iso -n offline-iso
+          mkdir iso
+          find download -type f -exec mv -t iso {} +
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PROVIDED: ${{ needs.build.outputs.provided }}
+        run: |
+          set -euo pipefail
+          cd iso
+          sha256sum -- *.iso > SHA256SUMS
+          # Files of a release must be smaller than 2 GiB.
+          [[ $(stat -c %s live.iso) -lt 2147483648 ]] ||
+            { echo "live.iso is too large, and netboot.iso expects one file" >&2; exit 1; }
+          split --bytes=2000M --numeric-suffixes=1 --suffix-length=1 \
+            offline.iso offline.iso.part
+          rm offline.iso
+          sed -e "s|@COMMIT@|$GITHUB_SHA|g" -e "s|@URL@|${PROVIDED#* }|g" \
+            -e "s|@SHA256@|${PROVIDED%% *}|g" ../.github/release.md > ../notes.md
+          gh release create "iso-$GITHUB_RUN_NUMBER" --target "$GITHUB_SHA" \
+            --title "Installer ISOs $GITHUB_RUN_NUMBER" --notes-file ../notes.md -- *
 
   # Show the results, downloads and versions on the page of the run.
   summary:
