@@ -162,7 +162,9 @@
                                         (assoc-ref (derivation-outputs drv)
                                                    output)))
                                       " "
-                                      (first (derivation-urls drv)) "\n")))
+                                      ;; NVIDIA does not serve the first
+                                      ;; address that nonguix lists.
+                                      (last (derivation-urls drv)) "\n")))
                     %provided))))
 
 (define %live-os
