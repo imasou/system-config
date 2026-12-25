@@ -69,20 +69,27 @@ check_free() {
 server_works() {
   local attempt
   for attempt in 1 2 3; do
-    ! guix repl -- "$REPO/installer/check-server.scm" "$1" || return 0
+    ! timeout 30 guix repl -- "$REPO/installer/check-server.scm" "$1" || return 0
     sleep $((attempt * 5))
   done
   return 1
 }
 
+# Set SUBSTITUTE_URLS to the servers that work: Guix waits forever for a server
+# that accepts connections but does not answer.
 check_servers() {
   local server working=
   [[ ! -e $OFFLINE ]] || return 0
   step "Checking the download servers"
   for server in $SERVERS; do
-    if server_works "$server"; then working=yes; fi
+    if server_works "$server"; then
+      working+="$server "
+    else
+      echo "Going on without $server"
+    fi
   done
-  [[ -n $working ]] && server_works "$NONGUIX_SERVER"
+  [[ -n $working ]] && server_works "$NONGUIX_SERVER" || return 1
+  export SUBSTITUTE_URLS="$working$NONGUIX_SERVER"
 }
 
 # Copy the files that the offline ISO lacks for licence reasons from any connected
@@ -127,7 +134,11 @@ check_configuration() {
     write_disks "$1/check/disks.scm" 12345678-1234-1234-1234-123456789abc \
       12345678-1234-1234-1234-123456789abd ABCD-1234
   )
-  [[ ! -e $OFFLINE ]] || options+=(--no-substitutes)
+  if [[ -e $OFFLINE ]]; then
+    options+=(--no-substitutes)
+  else
+    options+=(--substitute-urls="$SUBSTITUTE_URLS")
+  fi
   if ! guix system build "${options[@]}" "$1/check/configuration.scm" \
     > "$1/check.log" 2>&1; then
     tail -n 30 "$1/check.log" >&2
@@ -371,7 +382,7 @@ initialize_system() { # configuration target
     done
     guix repl -- "$REPO/offline/init.scm" "$1" "$2"
   else
-    guix system init "$1" "$2"
+    guix system init --substitute-urls="$SUBSTITUTE_URLS" "$1" "$2"
   fi
 }
 
@@ -426,6 +437,7 @@ install_system() { # target
     [[ $attempt -lt 4 ]] || return 1
     echo "That failed.  Trying again in $attempt min; finished downloads are kept."
     sleep $((attempt * 60))
+    check_servers || true               # another one may work now
   done
 }
 
