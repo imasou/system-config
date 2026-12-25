@@ -305,6 +305,18 @@ Name=glasses~%Comment=Tiling window manager~%Exec=~a~%" program))))))))
            (system* #$(file-append zfs "/sbin/zpool") "export" "-a")
            #f))))))
 
+;; ZFS mounts the dataset elsewhere, so that /home is also there without the pool.
+(define %home-file-systems
+  (if home-pool?
+      (list (file-system
+              (type "none")
+              (device %home-dataset)
+              (mount-point "/home")
+              (flags '(bind-mount))
+              (check? #f)
+              (shepherd-requirements '(zfs))))
+      '()))
+
 ;; Tell users who log in as text when a pool could not be created.
 (define zfs-warning-service
   (simple-service 'zfs-warning etc-profile-d-service-type
@@ -415,16 +427,11 @@ done >&2
            (file-system
              (type "vfat")
              (device (uuid (disk-setting 'esp) 'fat))
-             (mount-point "/efi")))
-     (if home-pool?
-         (list (file-system
-                 (type "none")
-                 (device %home-dataset)
-                 (mount-point "/home")
-                 (flags '(bind-mount))
-                 (check? #f)
-                 (shepherd-requirements '(zfs))))
-         '())
+             (mount-point "/efi")
+             ;; Guix does not wait for a file system with Shepherd requirements
+             ;; before it creates the home directories, but for this one.
+             (dependencies %home-file-systems)))
+     %home-file-systems
      %base-file-systems))
 
    (users (append %users %base-user-accounts))
