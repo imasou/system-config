@@ -6,28 +6,34 @@ GNU Guix System and Guix Home configuration for a gaming desktop.
 
 - **Encrypted disks, one passphrase**: ext4 for the system, ZFS for `/home` and
   any extra disks
-- **NVIDIA proprietary driver** via the [nonguix](https://gitlab.com/nonguix/nonguix) channel
+- **Guided installer** for users, disks, desktop, graphics driver, programs and
+  services
+- **NVIDIA proprietary driver** via the [nonguix](https://gitlab.com/nonguix/nonguix) channel, or Mesa for other hardware
 - **Gaming**: Steam, Wine, MangoHud, GameMode, Vulkan
-- **X11 without a display manager**: log in on a tty, run `startx`
 
-> **Status: installs in a virtual machine, not tried on real hardware yet.**
-> NVIDIA, `startx` and Steam are untested. `install.sh` wipes the given disks, so
-> back up their contents first.
+> **Status: installs in a virtual machine, not on real hardware yet.** NVIDIA,
+> `startx`, Steam and Wi-Fi are untested. The installer erases the disks you
+> choose, so back up their contents first.
 
 ## Files
 
 | File | Purpose |
 |------|---------|
-| `channels.scm` | Channels: official Guix and nonguix, pinned |
-| `configuration.scm` | Operating system: disks, ZFS, NVIDIA, services |
-| `home.scm` | User packages, PipeWire, `~/.xinitrc` |
-| `install.sh` | Installer to run inside the live ISO; wipes the given disks |
-| `live.scm` | Live installer ISO with ZFS and this repository built in |
+| `channels.scm` | Channels: official Guix, nonguix, and one with glasses and stream, pinned |
+| `configuration.scm` | Operating system: disks, ZFS, NVIDIA, programs, services |
+| `settings.scm`, `disks.scm` | Settings of one machine, written by the installer; see `examples/` |
+| `home.scm` | PipeWire and `~/.xinitrc` of every user |
+| `install.sh` | Installer, started by the live ISO |
+| `installer/` | Its menu and the lists that the menu offers |
+| `live.scm` | Live installer ISO with the pinned Guix and this repository built in |
 | `deploy.scm` | Optional `guix deploy` to a remote machine |
 | `.github/` | Workflow that builds the configurations on GitHub Actions |
 | `tests/` | Checks of the installer, including an install in a virtual machine |
 
 ## Disk layout
+
+This is the default. The installer can also use existing partitions, Btrfs instead
+of ext4, `/home` without ZFS, and no encryption.
 
 | Where | File system | Contents |
 |-------|-------------|----------|
@@ -42,25 +48,36 @@ once. The key for the pools is in `/etc/zfs/passphrase` on the encrypted root,
 and is the same passphrase, so the pools can also be unlocked on another
 machine. If a pool is missing, the system still boots, without its files.
 
-The only channel besides official Guix is
-[nonguix](https://gitlab.com/nonguix/nonguix), for the NVIDIA driver, Steam, the
-kernel and firmware. `guix pull` checks the signatures of both.
+With strong encryption, the passphrase uses Argon2id instead of PBKDF2, which
+makes each guess need 512 MiB of memory. ZFS only has PBKDF2, so its pools get a
+random key in `/etc/zfs/key` instead. **Copy that file to a safe place:** without
+it or the system disk, nobody can open the pools.
+
+Besides official Guix, there are two channels.
+[nonguix](https://gitlab.com/nonguix/nonguix) has the NVIDIA driver, Steam, the
+kernels and firmware. [guix-channel](https://github.com/imasou/guix-channel) has
+the default window manager, [glasses](https://github.com/imasou/glasses), and its
+compositor, [stream](https://github.com/imasou/stream), which are built on your
+computer. `guix pull` checks the signatures of Guix and nonguix. The other channel
+has none, so it warns about that; the pinned commit fixes its content.
 
 ## Usage
 
-New install: build the ISO, boot it, and run
-`/etc/system-config/install.sh /dev/SYSTEM-DISK [/dev/OTHER-DISK ...]`. See [INSTALL.md](INSTALL.md).
+New install: get the live ISO, boot it, and follow the menu. See
+[INSTALL.md](INSTALL.md).
 
-Existing system, from this directory:
+Existing system, from `/etc/system-config`:
 
 ```bash
-guix pull -C channels.scm
 sudo guix system reconfigure configuration.scm
-guix home reconfigure home.scm
 ```
 
-No window manager is included: `startx` opens a terminal. To use one, add it to
-`packages` in `home.scm` and start it from the `.xinitrc` entry there.
+This also applies `home.scm` to every user. A new system uses the Guix it was installed with, so this needs no `guix pull`.
+On another Guix machine, run `guix pull -C channels.scm` first, and copy the
+files in `examples/` to this directory and edit them.
+
+The desktops are listed in `configuration.scm`; to add a window manager, add its
+packages there and in `installer/menu.scm`, and its start command in `home.scm`.
 
 ### Updating
 
@@ -71,32 +88,37 @@ branch, then pull and reconfigure as above:
 ```bash
 git ls-remote https://git.guix.gnu.org/guix.git master
 git ls-remote https://gitlab.com/nonguix/nonguix master
+guix pull -C channels.scm
 ```
+
+The first pull downloads the history of Guix. If the server drops the connection
+with an error such as 504, run it again later; the system keeps working.
 
 ## Automated builds
 
 GitHub Actions builds the system, the home environment and the live ISO on
-pushes to `main` and on pull requests, with example values in place of
-`REPLACE-ME`. The live ISO is skipped unless `live.scm`, `channels.scm` or
+pushes to `main` and on pull requests, with the settings in `examples/`. The
+live ISO is skipped unless `live.scm`, `installer/data.scm`, `channels.scm` or
 `.github/` changed; start the workflow by hand to build it anyway. The
 summary on the page of each run shows the results, downloads and versions.
 
 When started by hand, the workflow saves the live ISO as `live-iso` on the run
-page for 3 days. The ISO contains a ZFS kernel module, and it is disputed
-whether the licenses of ZFS and Linux allow distributing one, so do not publish
-the ISO elsewhere without checking this.
+page for 3 days. The ISO contains no ZFS module and no NVIDIA driver, because of
+their licenses: the installer downloads the sources and the driver, and the new
+system creates its ZFS pools when it first starts.
 
 When started by hand with `install-test`, the workflow also runs `install.sh` in
-a virtual machine and boots the result (`tests/install-vm.py`).
+a virtual machine, cuts the power halfway, continues, and boots the result. It
+then installs next to another system (`tests/install-vm.py`).
 
 ## Known limitations
 
 - Guix does not offer a prebuilt ZFS kernel module, for license reasons, so
   installing and updating build it locally.
-- The default kernel is nonguix's `linux-lts`, because ZFS does not support new
-  kernels right away.
-- GRUB reads the passphrase with the US keyboard layout, and supports only
-  PBKDF2 for LUKS2, which is weaker than Argon2. Use a long passphrase.
+- Long-term support kernels are the safest choice: ZFS and the NVIDIA driver do
+  not support new kernels right away. Before updating to a newer kernel, check
+  that `guix system build configuration.scm` works.
+- GRUB reads the passphrase with the US keyboard layout. Use a long passphrase.
 
 ## To do
 
@@ -108,13 +130,8 @@ Before the first real install:
 - [x] Run `install.sh` from the ISO in a UEFI virtual machine
 - [x] Confirm that the installed system asks for the passphrase once, mounts
       `/home` and `/storage`, and boots
-- [ ] On real hardware, confirm that `startx` works with the NVIDIA driver and
-      that Steam starts
-
-Improvements:
-
-- [ ] Choose a window manager and start it from `.xinitrc` in `home.scm`
-- [ ] Set the root and user passwords in `install.sh` instead of at first boot
+- [ ] On real hardware, confirm that the desktop works with the NVIDIA driver, and
+      that Steam and Wi-Fi work
 
 ## License
 

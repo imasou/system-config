@@ -17,4 +17,10 @@
          (make-channel-introduction
           "897c1a470da759236cc11798f4e0a5f7d4d59fbc"
           (openpgp-fingerprint
-           "2A39 3FFF 68F4 EF7A 3D29  12AF 6F51 20A0 22FB B2D5")))))
+           "2A39 3FFF 68F4 EF7A 3D29  12AF 6F51 20A0 22FB B2D5"))))
+      ;; This one has no signatures to check; the commit fixes its content.
+      (channel
+        (name 'imasou)                  ;glasses, stream
+        (url "https://github.com/imasou/guix-channel")
+        (branch "main")
+        (commit "0a975dbad77f88ef7a2af5dd79747bda50914c92")))

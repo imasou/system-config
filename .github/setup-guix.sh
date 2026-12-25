@@ -8,7 +8,7 @@ set -euo pipefail
 
 VERSION=1.5.0
 SHA256=aa41025489c5061543e9c48873eaa829b900b2da75d40f9648913622f5f47817
-SUBSTITUTE_URLS="https://bordeaux.guix.gnu.org https://ci.guix.gnu.org https://substitutes.nonguix.org"
+SERVERS="https://bordeaux.guix.gnu.org https://ci.guix.gnu.org https://substitutes.nonguix.org"
 
 # The builds need more disk than the runner has free: drop unused toolchains.
 sudo rm -rf /usr/local/lib/android /usr/share/dotnet /usr/share/swift \
@@ -45,9 +45,21 @@ KEY
 # Signs the archive that passes the pulled Guix between jobs.
 sudo "$current/bin/guix" archive --generate-key
 
+# Leave out a server that is silent: the daemon would wait for it forever.  Any
+# answer about a package that does not exist will do.
+working=
+for server in $SERVERS; do
+  if curl -s --retry 2 --retry-all-errors --max-time 30 -o /dev/null \
+    "$server/00000000000000000000000000000000.narinfo"; then
+    working+="$server "
+  else
+    echo "::warning::$server does not answer; going on without it"
+  fi
+done
+
 sudo systemd-run --unit=guix-daemon \
   "$current/bin/guix-daemon" --build-users-group=guixbuild --max-jobs=2 \
-  "--substitute-urls=$SUBSTITUTE_URLS"
+  "--substitute-urls=$working"
 sudo ln -s "$current/bin/guix" /usr/local/bin/guix
 until [[ -S /var/guix/daemon-socket/socket ]]; do sleep 1; done
 guix --version | head -1

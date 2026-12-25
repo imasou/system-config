@@ -1,40 +1,36 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# Install system-config from its live ISO (see INSTALL.md).  WIPES the given
-# disks.  Run as root from this repository:
+# Install system-config from its live ISO (see INSTALL.md).  The ISO starts this
+# on its first console.  Usage, as root:
 #
-#   ./install.sh /dev/nvme0n1 [/dev/sda ...]
+#   ./install.sh [--dry-run] [--answers=FILE] [--credentials=FILE] [--unattended]
+#   ./install.sh --resume
 #
-# The first disk gets the ESP, the encrypted ext4 root and an encrypted ZFS
-# pool for /home.  Any other disks form a second encrypted pool, mounted on
-# /storage.  One passphrase unlocks everything.
+#   --dry-run      ask and check everything, but change no disk
+#   --unattended   do not ask: ERASE the disks named in the answers at once
+#   --resume       continue an installation that was interrupted
+#
+# By default, the system disk gets the ESP, the encrypted ext4 root and an encrypted
+# ZFS pool for /home.  Storage disks form a second encrypted pool, mounted on
+# /storage.  One passphrase unlocks everything.  Nothing is erased before the settings and
+# the download servers have been checked.
 
 set -euo pipefail
 
 POOL=ssd
 STORAGE=storage
 MNT=/mnt
-REPO=$(cd "$(dirname "$0")" && pwd -P)  # resolve /etc symlink into the store
+MAPPED=cryptroot
+# The name of the root partition tells whether an installation was completed.
+UNFINISHED=guix-installing
+FINISHED=guix-root
+REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)  # /etc links to the store
+SERVERS="https://bordeaux.guix.gnu.org https://ci.guix.gnu.org"
+NONGUIX_SERVER=https://substitutes.nonguix.org
 
 die() { echo "error: $*" >&2; exit 1; }
-ask() { local v; read -rp "$1 [$2]: " v; echo "${v:-$2}"; }
-
-# Fill the REPLACE-ME values and host settings in a configuration.scm.
-fill_config() { # file luks-uuid esp-uuid user host timezone
-  sed -i \
-    -e "s|\"REPLACE-ME-LUKS\"|\"$2\"|" \
-    -e "s|\"REPLACE-ME-ESP\"|\"$3\"|" \
-    -e "s|\"REPLACE-ME-USER\"|\"$4\"|" \
-    -e "s|(host-name \"[^\"]*\")|(host-name \"$5\")|" \
-    -e "s|(timezone \"[^\"]*\")|(timezone \"$6\")|" \
-    "$1"
-  ! grep -q "\"REPLACE-ME" "$1" || die "unfilled REPLACE-ME left in $1"
-  local value
-  for value in "${@:2}"; do
-    grep -q "\"$value\"" "$1" || die "could not set '$value' in $1"
-  done
-}
+step() { printf '\n\033[1m==> %s\033[0m\n' "$*"; }
 
 # Partition number $2 of disk $1: nvme0n1 -> nvme0n1p1, sda -> sda1.
 partition() {
@@ -50,216 +46,442 @@ stable_name() {
   echo "$1"
 }
 
-# Create an encrypted pool, unlocked by $KEY_FILE.
-create_pool() { # name mountpoint vdev...
-  local name=$1 mountpoint=$2
-  shift 2
-  zpool create -f -o ashift=12 -o autotrim=on \
-    -O encryption=on -O keyformat=passphrase -O "keylocation=file://$KEY_FILE" \
-    -O compression=zstd -O atime=off -O xattr=sa -O acltype=posixacl \
-    -O "mountpoint=$mountpoint" -R "$MNT" \
-    "$name" "$@"
-  # Where the installed system finds the key.
-  zfs set keylocation=file:///etc/zfs/passphrase "$name"
-}
-
-# Pull the channels and install, with store writes going to the target disk
-# instead of RAM.  Runs in a private mount namespace, like Guix's graphical
-# installer: the `cow-store' service leaves its overlay mounted, which would
-# keep the pool busy and block `zpool export'.
-install_system() { # target config channels
-  local rw=$1/tmp/guix-inst db=/var/guix/db
-  mkdir -p "$rw/store" "$rw/work" "$rw/cache"
-  chmod 1777 "$1/tmp"
-  chown 0:30000 "$rw/store"             # guixbuild, as Guix's installer does
-  chmod 1775 "$rw/store"
-
-  herd stop guix-daemon
-  cp "$db/db.sqlite" "$db/db.save"
-  # Runs on failure too: put the live system's daemon back as it was.
-  trap 'herd stop guix-daemon || true
-        mv /var/guix/db/db.save /var/guix/db/db.sqlite
-        rm -f /var/guix/db/db.sqlite-wal /var/guix/db/db.sqlite-shm
-        herd start guix-daemon || true' EXIT
-
-  mount --bind "$1/tmp" /tmp
-  mount -t overlay \
-    -o "lowerdir=/gnu/store,upperdir=$rw/store,workdir=$rw/work" \
-    none /gnu/store
-  herd start guix-daemon $$             # join this mount namespace
-
-  export XDG_CACHE_HOME=$rw/cache
-  # The servers sometimes drop the connection: try again.
-  local attempt
-  for attempt in 1 2 3 4; do
-    guix pull -C "$3" && break
-    [[ $attempt -lt 4 ]] || return 1
-    sleep 60
-  done
-  "$HOME/.config/guix/current/bin/guix" system init "$2" "$1"
-}
-
-# Allow `source install.sh' to load the functions above.
-[[ ${BASH_SOURCE[0]} == "$0" ]] || return 0
-
 # --- Checks ------------------------------------------------------------------
 
-[[ $EUID -eq 0 ]] || die "run as root"
-[[ $# -ge 1 ]] || die "usage: $0 /dev/SYSTEM-DISK [/dev/STORAGE-DISK ...]"
-for cmd in zpool zfs cryptsetup cpio parted mkfs.fat mkfs.ext4 wipefs blkid \
-  unshare guix herd; do
-  command -v "$cmd" >/dev/null || die "'$cmd' not found; boot the live ISO (INSTALL.md)"
-done
-DISKS=()
-for disk in "$@"; do
-  disk=$(readlink -f "$disk")           # resolve /dev/disk/by-id/... links
-  [[ -b $disk && $(lsblk -dnro TYPE "$disk") == disk ]] \
-    || die "$disk is not a whole disk"
-  [[ -z $(lsblk -nro MOUNTPOINTS "$disk" | tr -d "[:space:]") ]] \
-    || die "$disk has mounted partitions"
-  [[ " ${DISKS[*]} " != *" $disk "* ]] || die "$disk is given twice"
-  DISKS+=("$disk")
-done
-SYSTEM_DISK=${DISKS[0]}
-STORAGE_DISKS=("${DISKS[@]:1}")
-modprobe zfs
-[[ -d /sys/firmware/efi ]] || die "not booted in UEFI mode"
-for pool in "$POOL" "$STORAGE"; do
-  ! zpool list "$pool" &>/dev/null || die "a pool named '$pool' is already imported"
-done
+check_machine() {
+  local cmd
+  [[ $EUID -eq 0 ]] || die "run as root"
+  for cmd in cryptsetup cpio dialog parted mkfs.fat mkfs.ext4 mkfs.btrfs wipefs \
+    blkid lsblk unshare guix herd; do
+    command -v "$cmd" >/dev/null || die "'$cmd' not found; boot the live ISO (INSTALL.md)"
+  done
+  # Without its channels, Guix would have to download them, which often fails.
+  [[ $(guix describe 2>/dev/null) == *nonguix* ]] \
+    || die "this Guix lacks the nonguix channel; boot the live ISO (INSTALL.md)"
+  [[ -d /sys/firmware/efi ]] || die "not booted in UEFI mode"
+}
 
-getent hosts git.guix.gnu.org >/dev/null || die "no network connection"
+check_free() {
+  ! mountpoint -q "$MNT" || die "$MNT is in use; restart, or run: $0 --resume"
+}
 
-USER_NAME=$(ask "User name" "user")
-[[ $USER_NAME =~ ^[a-z_][a-z0-9_-]*$ ]] || die "invalid user name: $USER_NAME"
-HOST=$(ask "Host name" "guix-desktop")
-[[ $HOST =~ ^[A-Za-z0-9-]+$ ]] || die "invalid host name: $HOST"
-TZ_NAME=$(ask "Timezone" "Europe/Berlin")
-[[ $TZ_NAME =~ ^[A-Za-z_]+(/[A-Za-z0-9_+-]+)*$ ]] \
-  || die "invalid timezone: $TZ_NAME"
+server_works() {
+  local attempt
+  for attempt in 1 2 3; do
+    ! timeout 30 guix repl -- "$REPO/installer/check-server.scm" "$1" || return 0
+    sleep $((attempt * 5))
+  done
+  return 1
+}
 
-DISK_GIB=$(($(lsblk -bdnro SIZE "$SYSTEM_DISK") / 1024 ** 3))
-ROOT_GIB=$(ask "Size of the system partition in GiB (the disk has $DISK_GIB)" 150)
-[[ $ROOT_GIB =~ ^[1-9][0-9]*$ ]] || die "invalid size: $ROOT_GIB"
-((ROOT_GIB >= 40)) || die "the system partition needs at least 40 GiB"
-((ROOT_GIB + 11 <= DISK_GIB)) || die "that leaves no room for /home on $SYSTEM_DISK"
+# Set SUBSTITUTE_URLS to the servers that work: Guix waits forever for a server
+# that accepts connections but does not answer.
+check_servers() {
+  local server working=
+  step "Checking the download servers"
+  for server in $SERVERS; do
+    if server_works "$server"; then
+      working+="$server "
+    else
+      echo "Going on without $server"
+    fi
+  done
+  [[ -n $working ]] && server_works "$NONGUIX_SERVER" || return 1
+  export SUBSTITUTE_URLS="$working$NONGUIX_SERVER"
+}
 
-# How the storage disks are combined.
-STORAGE_TYPE=()
-case ${#STORAGE_DISKS[@]} in
-  0 | 1) ;;
-  *)
-    echo "The storage disks can survive a failure at the cost of space:"
-    echo "  mirror  every disk holds a copy of everything"
-    echo "  raidz1  one disk may fail (3 disks or more)"
-    echo "  raidz2  two disks may fail (4 disks or more)"
-    echo "  none    all the space; ALL files are lost if any disk fails"
-    if ((${#STORAGE_DISKS[@]} == 2)); then default=mirror; else default=raidz1; fi
-    layout=$(ask "Storage layout" "$default")
-    case $layout in
-      mirror) ;;
-      raidz1) ((${#STORAGE_DISKS[@]} >= 3)) || die "raidz1 needs 3 disks" ;;
-      raidz2) ((${#STORAGE_DISKS[@]} >= 4)) || die "raidz2 needs 4 disks" ;;
-      none) ;;
-      *) die "unknown layout: $layout" ;;
-    esac
-    [[ $layout == none ]] || STORAGE_TYPE=("$layout")
-    ;;
-esac
-
-echo "Choose the disk passphrase (asked once at every boot, US keyboard layout):"
-read -rsp "Passphrase: " PASSPHRASE; echo
-read -rsp "Again: " again; echo
-[[ $PASSPHRASE == "$again" ]] || die "the passphrases differ"
-((${#PASSPHRASE} >= 8)) || die "use at least 8 characters"
-if printf %s "$PASSPHRASE" | LC_ALL=C grep -q '[^ -~]'; then
-  die "use only ASCII characters"
-fi
-
-lsblk "${DISKS[@]}"
-echo "ALL DATA ON ${DISKS[*]} WILL BE LOST."
-read -rp "Type 'erase' to continue: " confirm
-[[ $confirm == erase ]] || die "aborted"
+# Compute the whole system from the answers in $1, with placeholders for the disks.
+check_configuration() {
+  step "Checking the configuration (takes a few minutes)"
+  cp -R --no-preserve=mode "$REPO" "$1/check"   # the store copy is read-only
+  cp "$1/settings.scm" "$1/check/settings.scm"
+  (
+    # shellcheck source=/dev/null
+    source "$1/plan.sh"
+    write_disks "$1/check/disks.scm" 12345678-1234-1234-1234-123456789abc \
+      12345678-1234-1234-1234-123456789abd ABCD-1234
+  )
+  if ! guix system build --dry-run --no-grafts \
+    --substitute-urls="$SUBSTITUTE_URLS" "$1/check/configuration.scm" \
+    > "$1/check.log" 2>&1; then
+    tail -n 30 "$1/check.log" >&2
+    return 1
+  fi
+  rm -r "$1/check"
+}
 
 # --- Disks -------------------------------------------------------------------
 
-for disk in "${DISKS[@]}"; do
-  wipefs -a "$disk"
+# Write disks.scm for the variables of plan.sh.
+write_disks() { # file luks-uuid root-uuid esp-uuid
+  cat > "$1" <<EOF
+;; Written by install.sh, read by configuration.scm.
+((luks . $([[ -z $ENCRYPT ]] && echo '#f' || echo "\"$2\""))
+ (root . "$3")
+ (root-type . "$ROOT_TYPE")
+ (esp . "$4")
+ (home-pool? . $([[ $HOME_ON == zfs ]] && echo '#t' || echo '#f'))
+ (storage-pool? . $( ((${#STORAGE_DISKS[@]} > 0)) && echo '#t' || echo '#f'))
+ (removable? . $([[ -n $SYSTEM_DISK ]] && echo '#t' || echo '#f')))
+EOF
+}
+
+# Have the new system create a pool when it starts: see configuration.scm.  The
+# live ISO has no ZFS, because it is disputed whether a kernel with the ZFS module
+# may be distributed.  The new system builds the module itself.
+create_pool_later() { # name mountpoint owner dataset-or-empty vdev...
+  local name=$1 mountpoint=$2 owner=$3 dataset=$4 encryption='' device devices=()
+  shift 4
+  case $ENCRYPT in
+    standard) encryption="-O encryption=aes-256-gcm -O keyformat=passphrase \\
+  -O keylocation=file:///etc/zfs/passphrase" ;;
+    strong) encryption="-O encryption=aes-256-gcm -O keyformat=raw \\
+  -O keylocation=file:///etc/zfs/key" ;;
+  esac
+  for device in "$@"; do
+    [[ $device != /dev/* ]] || devices+=("$device")
+  done
+  cat > "$MNT/etc/zfs/create-$name" <<EOF
+# Written by install.sh.  The system runs this until it has worked once, and then
+# deletes it.
+set -e
+for device in ${devices[*]}; do
+  for second in 1 2 3 4 5 6 7 8 9 10; do
+    [ -e "\$device" ] || sleep 1
+  done
 done
-parted -s "$SYSTEM_DISK" -- mklabel gpt \
-  mkpart ESP fat32 1MiB 1GiB set 1 esp on \
-  mkpart root 1GiB "$((ROOT_GIB + 1))GiB" \
-  mkpart zfs "$((ROOT_GIB + 1))GiB" 100%
-udevadm settle 2>/dev/null || sleep 3
+# These disks were empty: a pool on them is from an earlier try.
+zpool import -f -N ${devices[*]/#/-d } $name 2>/dev/null ||
+zpool create -f -m none -o ashift=12 -o autotrim=on $encryption \\
+  -O compression=zstd -O atime=off -O xattr=sa -O acltype=posixacl $name $*
+zfs load-key -r $name 2>/dev/null || true
+# Not when creating the pool, which fails if files of an earlier start are there.
+zfs set mountpoint=$mountpoint $name
+zfs mount -a
+chown $owner $mountpoint
+EOF
+  [[ -z $dataset ]] || cat >> "$MNT/etc/zfs/create-$name" <<EOF
+zfs list $name/$dataset >/dev/null 2>&1 || zfs create $name/$dataset
+EOF
+}
 
-ESP=$(partition "$SYSTEM_DISK" 1)
-LUKS=$(partition "$SYSTEM_DISK" 2)
-ZPART=$(partition "$SYSTEM_DISK" 3)
-[[ -b $ESP && -b $LUKS && -b $ZPART ]] || die "partitions did not appear"
+# The disk and the number of partition $1, as arguments for parted.
+partition_location() {
+  echo "/dev/$(lsblk -dnro PKNAME "$1") $(cat "/sys/class/block/$(basename "$1")/partition")"
+}
 
-# The live system runs from RAM: the secrets do not reach a disk.
-SECRETS=$(mktemp -d)
-trap 'rm -rf "$SECRETS"' EXIT
-KEY_FILE=$SECRETS/passphrase
-(umask 077
- printf %s "$PASSPHRASE" > "$KEY_FILE"
- head -c 4096 /dev/urandom > "$SECRETS/key-file.bin")
+# Name partition $1, for unfinished_partition.
+name_partition() { # partition name
+  local disk number
+  read -r disk number <<< "$(partition_location "$1")"
+  parted -s "$disk" name "$number" "$2"
+  settle
+}
 
-# GRUB can only unlock LUKS2 with PBKDF2 keys.  The second key is random, so
-# it needs no slow derivation.
-cryptsetup luksFormat --batch-mode --type luks2 --pbkdf pbkdf2 \
-  --key-file "$KEY_FILE" "$LUKS"
-cryptsetup luksAddKey --batch-mode --key-file "$KEY_FILE" \
-  --pbkdf pbkdf2 --pbkdf-force-iterations 1000 \
-  "$LUKS" "$SECRETS/key-file.bin"
-cryptsetup open --type luks --allow-discards --key-file "$KEY_FILE" \
-  "$LUKS" cryptroot
+settle() {
+  udevadm settle 2>/dev/null || sleep 3
+}
 
-mkfs.fat -F 32 "$ESP"
-mkfs.ext4 -q -L root /dev/mapper/cryptroot
-mount /dev/mapper/cryptroot "$MNT"
-mkdir -p "$MNT/efi" "$MNT/etc/zfs"
-mount "$ESP" "$MNT/efi"
+# Erase SYSTEM_DISK and set ESP, ROOT and HOME_PARTITION to its new partitions.
+partition_system_disk() {
+  local end=100% home=()
+  if [[ $HOME_ON == zfs ]]; then
+    end=$((ROOT_GIB + 1))GiB
+    home=(mkpart zfs "$end" 100%)
+  fi
+  parted -s "$SYSTEM_DISK" -- mklabel gpt \
+    mkpart ESP fat32 1MiB 1GiB set 1 esp on \
+    mkpart "$UNFINISHED" 1GiB "$end" "${home[@]}"
+  settle
+  ESP=$(partition "$SYSTEM_DISK" 1)
+  ROOT=$(partition "$SYSTEM_DISK" 2)
+  [[ $HOME_ON != zfs ]] || HOME_PARTITION=$(partition "$SYSTEM_DISK" 3)
+}
 
-install -m 400 "$KEY_FILE" "$MNT/etc/zfs/passphrase"
-(cd "$SECRETS" && echo key-file.bin | cpio --quiet -oH newc) \
-  > "$SECRETS/key-file.cpio"
-install -m 000 "$SECRETS/key-file.cpio" "$MNT/key-file.cpio"
+# Set up the disks in plan.sh, erasing what it names, and mount them on $MNT.
+prepare_disks() { # directory with the answers
+  local work=$1 disk device luks='' root esp owner=0 vdevs=()
+  local SYSTEM_DISK ROOT_GIB ESP ROOT HOME_PARTITION ROOT_TYPE HOME_ON ENCRYPT
+  local pbkdf=(--pbkdf pbkdf2)
+  local STORAGE_DISKS STORAGE_LAYOUT
+  # shellcheck source=/dev/null
+  source "$work/plan.sh"
+  KEY_FILE=$work/passphrase
 
-create_pool "$POOL" /ssd "$(stable_name "$ZPART")"
-zfs create "$POOL/home"
-if ((${#STORAGE_DISKS[@]} > 0)); then
-  vdevs=()
-  for disk in "${STORAGE_DISKS[@]}"; do vdevs+=("$(stable_name "$disk")"); done
-  create_pool "$STORAGE" /storage "${STORAGE_TYPE[@]}" "${vdevs[@]}"
-fi
+  step "Preparing the disks"
+  # Partitions first: old file systems in them could confuse the new system.
+  for disk in $SYSTEM_DISK "${STORAGE_DISKS[@]}"; do
+    lsblk -nro PATH "$disk" | tac | xargs wipefs -a
+  done
+  if [[ -n $SYSTEM_DISK ]]; then
+    partition_system_disk
+  else
+    name_partition "$ROOT" "$UNFINISHED"
+  fi
+  [[ -b $ESP && -b $ROOT && ( $HOME_ON != zfs || -b $HOME_PARTITION ) ]] \
+    || die "partitions did not appear"
+  # An earlier file system can start where a new partition does.
+  # shellcheck disable=SC2086  # HOME_PARTITION may be empty
+  wipefs -a "$ROOT" $HOME_PARTITION
+
+  device=$ROOT
+  if [[ -n $ENCRYPT ]]; then
+    # Argon2id needs much memory for every guess, which makes guessing on graphics
+    # cards slow.  GRUB computes it several times slower than Linux.
+    [[ $ENCRYPT != strong ]] || pbkdf=(--pbkdf argon2id --pbkdf-memory 524288
+      --pbkdf-parallel 1 --pbkdf-force-iterations 4)
+    # The second key is random, so it needs no slow derivation.
+    (umask 077; head -c 4096 /dev/urandom > "$work/key-file.bin")
+    cryptsetup luksFormat --batch-mode --type luks2 --cipher aes-xts-plain64 \
+      --key-size 512 "${pbkdf[@]}" \
+      --key-file "$KEY_FILE" "$ROOT"
+    cryptsetup luksAddKey --batch-mode --key-file "$KEY_FILE" \
+      --pbkdf pbkdf2 --pbkdf-force-iterations 1000 \
+      "$ROOT" "$work/key-file.bin"
+    cryptsetup open --type luks --allow-discards --key-file "$KEY_FILE" \
+      "$ROOT" "$MAPPED"
+    device=/dev/mapper/$MAPPED
+  fi
+
+  # Keep the files of other systems in an existing ESP.
+  [[ -z $SYSTEM_DISK && $(blkid -s TYPE -o value "$ESP") == vfat ]] \
+    || mkfs.fat -F 32 "$ESP"
+  "mkfs.$ROOT_TYPE" -q -L root "$device"
+  mount "$device" "$MNT"
+  mkdir -p "$MNT/efi" "$MNT/etc/zfs"
+  mount "$ESP" "$MNT/efi"
+
+  if [[ -n $ENCRYPT ]]; then
+    if [[ $ENCRYPT == strong ]]; then
+      # ZFS only has PBKDF2: with the passphrase, its pools would be the easier
+      # target.
+      (umask 077; head -c 32 /dev/urandom > "$MNT/etc/zfs/key")
+    else
+      install -m 400 "$KEY_FILE" "$MNT/etc/zfs/passphrase"
+    fi
+    (cd "$work" && echo key-file.bin | cpio --quiet -oH newc) > "$work/key-file.cpio"
+    install -m 000 "$work/key-file.cpio" "$MNT/key-file.cpio"
+  fi
+
+  if [[ $HOME_ON == zfs ]]; then
+    create_pool_later "$POOL" /ssd 0 home "$(stable_name "$HOME_PARTITION")"
+  fi
+  if ((${#STORAGE_DISKS[@]} > 0)); then
+    [[ $STORAGE_LAYOUT == none ]] || vdevs=("$STORAGE_LAYOUT")
+    for disk in "${STORAGE_DISKS[@]}"; do vdevs+=("$(stable_name "$disk")"); done
+    # The first user gets the first ID.
+    [[ $(wc -l < "$work/shadow") -lt 2 ]] || owner=1000
+    create_pool_later "$STORAGE" /storage "$owner" '' "${vdevs[@]}"
+  fi
+
+  # Keep a configured copy on the new system for later changes.
+  cp -R --no-preserve=mode "$REPO" "$MNT/etc/system-config"
+  cp "$work/settings.scm" "$MNT/etc/system-config/settings.scm"
+  [[ -z $ENCRYPT ]] || luks=$(cryptsetup luksUUID "$ROOT")
+  root=$(blkid -s UUID -o value "$device")
+  esp=$(blkid -s UUID -o value "$ESP")
+  write_disks "$MNT/etc/system-config/disks.scm" "$luks" "$root" "$esp"
+
+  # The first boot takes over the passwords in this file.
+  install -m 600 "$work/shadow" "$MNT/etc/shadow"
+  if [[ -e $work/wifi.nmconnection ]]; then
+    install -d -m 700 "$MNT/etc/NetworkManager/system-connections"
+    install -m 600 "$work/wifi.nmconnection" \
+      "$MNT/etc/NetworkManager/system-connections/wifi.nmconnection"
+  fi
+  sync                                  # --resume needs these files
+}
+
+# The root partition of an interrupted installation, if there is one.
+unfinished_partition() {
+  lsblk -nro PATH,PARTLABEL | awk -v name="$UNFINISHED" '$2 == name { print $1; exit }'
+}
+
+# Mount the disks of an interrupted installation again.
+reopen_disks() {
+  local device passphrase esp
+  device=$(unfinished_partition)
+  [[ -n $device ]] || die "found no interrupted installation"
+  # After a failed attempt, they can still be mounted.
+  release_disks || die "$MNT is in use; restart and try again"
+  if cryptsetup isLuks "$device"; then
+    if [[ ! -e /dev/mapper/$MAPPED ]]; then
+      read -rsp "Disk passphrase: " passphrase; echo
+      printf %s "$passphrase" | cryptsetup open --type luks --allow-discards \
+        --key-file - "$device" "$MAPPED"
+    fi
+    device=/dev/mapper/$MAPPED
+  fi
+  mount "$device" "$MNT"
+  if [[ ! -e $MNT/etc/shadow || ! -e $MNT/etc/system-config/disks.scm ]]; then
+    release_disks || true
+    die "that installation stopped while preparing the disks; start again without --resume"
+  fi
+  esp=$(sed -n 's/^ *(*(esp \. "\(.*\)").*/\1/p' "$MNT/etc/system-config/disks.scm")
+  mount "/dev/disk/by-uuid/$esp" "$MNT/efi"
+}
+
+release_disks() {
+  sync
+  ! mountpoint -q "$MNT" || umount -R "$MNT" || return 1
+  [[ ! -e /dev/mapper/$MAPPED ]] || cryptsetup close "$MAPPED"
+}
 
 # --- System ------------------------------------------------------------------
 
-# Keep a configured copy on the new system for later reconfigures.
-mkdir -p "$MNT/etc"
-cp -R --no-preserve=mode "$REPO" "$MNT/etc/system-config"  # store copy is read-only
-CONFIG=$MNT/etc/system-config/configuration.scm
-fill_config "$CONFIG" "$(cryptsetup luksUUID "$LUKS")" \
-  "$(blkid -s UUID -o value "$ESP")" "$USER_NAME" "$HOST" "$TZ_NAME"
+# Install the configuration on $1, with downloads and builds going there instead
+# of to RAM.  Runs in a private mount namespace, like Guix's graphical installer:
+# the `cow-store' service leaves its overlay mounted, which would keep the disks
+# busy.  The store and database stay on the target after a failure, so that the
+# next attempt continues where this one stopped.
+install_system() { # target
+  local rw=$1/tmp/guix-inst db=/var/guix/db live boot attempt restarted=
+  mkdir -p "$1/tmp"
+  chmod 1777 "$1/tmp"
 
-# shellcheck disable=SC2016  # expanded by the inner bash
-unshare --mount --propagation private bash -euo pipefail -c \
-  'source "$1"; install_system "$2" "$3" "$4"' \
-  install "$REPO/install.sh" "$MNT" "$CONFIG" "$MNT/etc/system-config/channels.scm"
-rm -rf "$MNT/tmp/guix-inst"
+  saver=                                # not local: the trap runs after the return
+  herd stop guix-daemon
+  trap '[[ -z $saver ]] || kill "$saver" || true
+        herd stop guix-daemon || true; umount /var/guix/db || true
+        herd start guix-daemon || true' EXIT
 
-# Export the pools, or the new system refuses to import them.
-sync
-if ! { zpool export -a && umount -R "$MNT" && cryptsetup close cryptroot; }; then
-  die "installed, but could not release the disks. Boot this ISO again and run:
-  zpool import -f -N -a && zpool export -a"
-fi
+  live=$(readlink -f /run/current-system)
+  boot=$(cat /proc/sys/kernel/random/boot_id)
+  if [[ -e $rw/boot && $(cat "$rw/boot") != "$boot" ]]; then
+    # After a power cut, go back to the last saved database, whose files are all
+    # on the disk: see save-database.scm.  Copy the system from the start.
+    rm -rf "$rw/db/db.sqlite"* "$rw/store/.links" "$rw/cache" "$1/gnu" "$1/var/guix"
+    [[ ! -e $rw/saved.sqlite ]] || cp "$rw/saved.sqlite" "$rw/db/db.sqlite"
+    mkdir "$rw/cache"
+    restarted=yes
+  fi
+  # The files only fit the live system they were made on.
+  if [[ $(cat "$rw/live-system" 2>/dev/null) != "$live" || ! -e $rw/db/db.sqlite ]]; then
+    rm -rf "$rw"
+    mkdir -p "$rw/store" "$rw/work" "$rw/cache"
+    chown 0:30000 "$rw/store"           # guixbuild, as Guix's installer does
+    chmod 1775 "$rw/store"
+    cp -a "$db" "$rw/db"
+    echo "$live" > "$rw/live-system"
+  fi
+  mount --bind "$1/tmp" /tmp
+  mount --bind "$rw/db" "$db"
+  mount -t overlay \
+    -o "lowerdir=/gnu/store,upperdir=$rw/store,workdir=$rw/work" \
+    none /gnu/store
+  if [[ -n $restarted ]]; then
+    guix repl -- "$REPO/installer/prune-database.scm" "$db/db.sqlite"
+  fi
+  herd start guix-daemon $$             # join this mount namespace
 
-cat <<EOF
+  export XDG_CACHE_HOME=$rw/cache
+  echo "$boot" > "$rw/boot"
+  guix repl -- "$REPO/installer/save-database.scm" \
+    "$db/db.sqlite" "$rw/saved.sqlite" &
+  saver=$!
+  # The servers sometimes drop the connection: try again.
+  for attempt in 1 2 3 4; do
+    ! guix system init --substitute-urls="$SUBSTITUTE_URLS" \
+      "$1/etc/system-config/configuration.scm" "$1" || return 0
+    [[ $attempt -lt 4 ]] || return 1
+    echo "That failed.  Trying again in $attempt min; finished downloads are kept."
+    sleep $((attempt * 60))
+    check_servers || true               # another one may work now
+  done
+}
 
-Done.  Reboot, enter the disk passphrase, log in as root (no password) and run:
-  passwd && passwd $USER_NAME
+# Run install_system in its namespace, as often as the user wants.
+install_or_retry() {
+  local answer
+  step "Installing the system (20 minutes or more)"
+  # shellcheck disable=SC2016  # expanded by the inner bash
+  until unshare --mount --propagation private bash -euo pipefail -c \
+    'source "$1"; install_system "$2"' install "$REPO/install.sh" "$MNT"; do
+    answer=quit
+    if [[ -z $UNATTENDED ]]; then
+      cat <<EOF
+
+The installation stopped; see the messages above.  Your disks are set up and
+nothing is lost: finished downloads are kept.
 EOF
-((${#STORAGE_DISKS[@]} == 0)) || echo "  chown $USER_NAME /storage"
-echo "The configured repository is in /etc/system-config; see INSTALL.md."
+      read -rp "Try again, open a shell first, or quit? [Try/shell/quit]: " answer || answer=quit
+    fi
+    case $answer in
+      s*) echo "Type 'exit' to return here."; bash -l || true ;;
+      q*)
+        release_disks || true
+        die "not installed.  To continue later, boot this ISO and run: $REPO/install.sh --resume"
+        ;;
+    esac
+  done
+}
+
+# Remove the secrets, and free the disks if setting them up was interrupted.
+clean_up() {
+  rm -rf "$WORK"
+  [[ -z $PREPARING ]] || release_disks || true
+}
+
+finish() {
+  rm -rf "$MNT/tmp/guix-inst"
+  release_disks || die "installed, but could not release the disks; restart now"
+  name_partition "$(unfinished_partition)" "$FINISHED"
+
+  cat <<EOF
+
+Done.  Restart with \`reboot', remove the USB stick and enter the disk passphrase.
+Then log in with your user name and password.
+
+The configuration is in /etc/system-config.  See INSTALL.md there to change it.
+EOF
+}
+
+main() {
+  local argument dry_run='' resume='' menu=()
+  UNATTENDED=''
+  PREPARING=''
+  for argument in "$@"; do
+    case $argument in
+      --dry-run) dry_run=yes ;;
+      --resume) resume=yes ;;
+      --unattended) UNATTENDED=yes; menu+=("$argument") ;;
+      --answers=* | --credentials=*) menu+=("$argument") ;;
+      *) die "unknown argument: $argument" ;;
+    esac
+  done
+  check_machine
+
+  if [[ -z $resume && -z $dry_run && -z $UNATTENDED && -n $(unfinished_partition) ]]; then
+    read -rp "Continue the interrupted installation on $(unfinished_partition)? [Y/n]: " argument
+    [[ $argument == [nN]* ]] || resume=yes
+  fi
+
+  if [[ -n $resume ]]; then
+    reopen_disks
+    check_servers || die "cannot reach the download servers; check the network"
+  else
+    check_free
+    # The live system runs from RAM: the secrets do not reach a disk.
+    WORK=$(mktemp -d)
+    trap clean_up EXIT
+    guix repl -- "$REPO/installer/menu.scm" "$WORK" "${menu[@]}" \
+      || die "stopped before changing any disk"
+    check_servers \
+      || die "cannot reach the download servers; no disk was changed. Check the network and try again"
+    check_configuration "$WORK" \
+      || die "the configuration does not work; no disk was changed"
+    if [[ -n $dry_run ]]; then
+      step "Dry run: this would be installed"
+      cat "$WORK/plan.sh" "$WORK/settings.scm"
+      return
+    fi
+    PREPARING=yes
+    prepare_disks "$WORK"
+    PREPARING=
+  fi
+  install_or_retry
+  finish
+}
+
+# Allow `source install.sh' to load the functions above.
+[[ ${BASH_SOURCE[0]} != "$0" ]] || main "$@"

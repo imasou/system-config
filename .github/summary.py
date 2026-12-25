@@ -76,7 +76,7 @@ def versions():
     rows = [[name, f"`{version}`"] for name, version
             in json.loads(os.environ.get("VERSIONS") or "{}").items()]
     with open("channels.scm", encoding="utf-8") as file:
-        guix, nonguix = re.findall(r'\(commit "([0-9a-f]{40})"\)', file.read())
+        guix, nonguix = re.findall(r'\(commit "([0-9a-f]{40})"\)', file.read())[:2]
     return rows + [
         ["Guix", f"[`{guix[:7]}`](https://codeberg.org/guix/guix/commit/{guix})"],
         ["nonguix", f"[`{nonguix[:7]}`]"

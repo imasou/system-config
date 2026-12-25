@@ -8,3 +8,7 @@
 
 # Internal notes
 handoff.md
+
+# Settings of this machine, written by install.sh
+/settings.scm
+/disks.scm
