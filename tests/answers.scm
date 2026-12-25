@@ -8,7 +8,7 @@
  (kernel . "linux")
  (graphics . "mesa")
  (audio . "pipewire")
- (features "firewall" "zram" "ssh")
+ (features "firewall" "zram" "ssh" "cleanup")
  (packages "htop")
  (users ((name . "alice") (comment . "Alice Example") (admin? . #t))
         ((name . "bob") (comment . "") (admin? . #f)))

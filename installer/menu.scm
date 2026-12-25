@@ -35,25 +35,26 @@
 
 ;; Lists of time zones and so on, built by data.scm.
 (define data-directory
-  (or (getenv "INSTALLER_DATA") "/etc/system-config-installer"))
+  (or (getenv "INSTALLER_DATA") "/etc/praxis-installer"))
 
 (define minimum-root-size 40)           ;GiB
 (define minimum-home-size 10)           ;GiB, on the system disk
 
 ;; The offline ISO has this file.
-(define offline? (file-exists? "/etc/system-config-offline"))
+(define offline? (file-exists? "/etc/praxis-offline"))
 
 (define answers
   `((host-name . "guix-desktop")
     (timezone . "UTC")
     (locale . "en_US.utf8")
     (keyboard-layout "us")              ;layout, and optionally a variant
-    (desktop . "glasses")               ;these are explained in configuration.scm
+    (desktop . "glasses")               ;these are explained in (praxis system)
     (login-screen . "lightdm")
     (kernel . "linux-lts")
     (graphics . #f)                     ;#f: choose by the hardware
     (audio . "pipewire")
-    (features "firewall" "zram" "fonts" ,@(if offline? '() '("gaming")))
+    (features "firewall" "zram" "fonts" "cleanup"
+              ,@(if offline? '() '("gaming")))
     (packages)
     (users)                             ;alists: name, comment, admin?
     (system-disk . #f)                  ;disk to erase, or #f with partitions
@@ -87,7 +88,8 @@
 
 
 ;;;
-;;; Choices, as alists: value -> description.  configuration.scm implements them.
+;;; Choices, as alists: value -> description.  (praxis system) implements
+;;; them.
 ;;;
 
 (define %desktops
@@ -159,6 +161,7 @@
     ("printing" . "printers")
     ("power" . "power profiles, mostly for laptops")
     ("ssh" . "remote login with SSH")
+    ("cleanup" . "delete versions of the system older than a month")
     ("snapshots" . "hourly copies of /home for a week; needs ZFS for /home")))
 
 (define (known-package? name)
@@ -519,7 +522,7 @@ description."
   "Run `dialog' with ARGUMENTS and return what it prints, or #f."
   (let-values (((output success?)
                 (apply command-output "dialog" "--stdout" "--no-collapse"
-                       "--backtitle" "system-config installer"
+                       "--backtitle" "Praxis installer"
                        "--title" title arguments)))
     (and success? output)))
 
@@ -1135,10 +1138,10 @@ empty to finish:")
                 (pretty-print alist port))))
 
 (define (save-answers file)
-  (write-alist file #o644 "Answers of the system-config installer." answers))
+  (write-alist file #o644 "Answers of the Praxis installer." answers))
 
 (define (save-credentials file)
-  (write-alist file #o600 "Passwords for the system-config installer.  The disk \
+  (write-alist file #o600 "Passwords for the Praxis installer.  The disk \
 passphrase and the Wi-Fi password are readable: keep this file secret."
                credentials))
 
@@ -1199,10 +1202,10 @@ has the stick")
              (mounted device
                       (lambda (directory)
                         (define answers-file
-                          (string-append directory "/system-config-answers.scm"))
+                          (string-append directory "/praxis-answers.scm"))
                         (define credentials-file
                           (string-append directory
-                                         "/system-config-passwords.scm"))
+                                         "/praxis-passwords.scm"))
                         (match action
                           ("Load"
                            (set! answers (load-alist answers-file answers))
@@ -1224,9 +1227,9 @@ has the stick")
   (define (partition key)
     (or (and=> (answer 'partitions) (cut assq-ref <> key)) ""))
 
-  ;; What configuration.scm reads.  It needs no disks: see disks.scm.
+  ;; Part of /etc/config.scm.  Its other part describes the partitions.
   (write-alist (output "settings.scm") #o644
-               "Written by install.sh, read by configuration.scm."
+               "Settings for /etc/config.scm."
                (filter (match-lambda
                          ((key . _)
                           (memq key '(host-name timezone locale keyboard-layout

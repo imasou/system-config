@@ -32,4 +32,4 @@
 
 (match (command-line)
   ((_ file)
-   (for-each fetch-channel (primitive-load file))))
+   (for-each fetch-channel (primitive-load (canonicalize-path file)))))

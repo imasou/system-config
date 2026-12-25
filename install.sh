@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# Install system-config from its live ISO (see INSTALL.md).  The ISO starts this
+# Install Praxis from its live ISO (see INSTALL.md).  The ISO starts this
 # on its first console.  Usage, as root:
 #
 #   ./install.sh [--dry-run] [--answers=FILE] [--credentials=FILE] [--unattended]
@@ -28,7 +28,8 @@ FINISHED=guix-root
 REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)  # /etc links to the store
 SERVERS="https://bordeaux.guix.gnu.org https://ci.guix.gnu.org"
 NONGUIX_SERVER=https://substitutes.nonguix.org
-OFFLINE=/etc/system-config-offline              # only on the offline ISO
+URL=https://github.com/imasou/system-config
+OFFLINE=/etc/praxis-offline              # only on the offline ISO
 
 die() { echo "error: $*" >&2; exit 1; }
 step() { printf '\n\033[1m==> %s\033[0m\n' "$*"; }
@@ -57,8 +58,8 @@ check_machine() {
     command -v "$cmd" >/dev/null || die "'$cmd' not found; boot the live ISO (INSTALL.md)"
   done
   # Without its channels, Guix would have to download them, which often fails.
-  [[ $(guix describe 2>/dev/null) == *nonguix* ]] \
-    || die "this Guix lacks the nonguix channel; boot the live ISO (INSTALL.md)"
+  [[ $(guix describe 2>/dev/null) == *praxis* ]] \
+    || die "this Guix lacks the praxis channel; boot the live ISO (INSTALL.md)"
   [[ -d /sys/firmware/efi ]] || die "not booted in UEFI mode"
 }
 
@@ -126,12 +127,11 @@ EOT
 check_configuration() {
   local options=(--dry-run --no-grafts)
   step "Checking the configuration (takes a few minutes)"
-  cp -R --no-preserve=mode "$REPO" "$1/check"   # the store copy is read-only
-  cp "$1/settings.scm" "$1/check/settings.scm"
   (
     # shellcheck source=/dev/null
     source "$1/plan.sh"
-    write_disks "$1/check/disks.scm" 12345678-1234-1234-1234-123456789abc \
+    write_configuration "$1/settings.scm" "$1/config.scm" \
+      12345678-1234-1234-1234-123456789abc \
       12345678-1234-1234-1234-123456789abd ABCD-1234
   )
   if [[ -e $OFFLINE ]]; then
@@ -139,31 +139,62 @@ check_configuration() {
   else
     options+=(--substitute-urls="$SUBSTITUTE_URLS")
   fi
-  if ! guix system build "${options[@]}" "$1/check/configuration.scm" \
+  if ! guix system build "${options[@]}" "$1/config.scm" \
     > "$1/check.log" 2>&1; then
     tail -n 30 "$1/check.log" >&2
     return 1
   fi
-  rm -r "$1/check"
 }
 
 # --- Disks -------------------------------------------------------------------
 
-# Write disks.scm for the variables of plan.sh.
-write_disks() { # file luks-uuid root-uuid esp-uuid
-  cat > "$1" <<EOF
-;; Written by install.sh, read by configuration.scm.
-((luks . $([[ -z $ENCRYPT ]] && echo '#f' || echo "\"$2\""))
- (root . "$3")
- (root-type . "$ROOT_TYPE")
- (esp . "$4")
- (home-pool? . $([[ $HOME_ON == zfs ]] && echo '#t' || echo '#f'))
- (storage-pool? . $( ((${#STORAGE_DISKS[@]} > 0)) && echo '#t' || echo '#f'))
- (removable? . $([[ -n $SYSTEM_DISK ]] && echo '#t' || echo '#f')))
+# Write the configuration of the system, for the settings in $1 and the variables
+# of plan.sh.
+write_configuration() { # settings file luks-uuid root-uuid esp-uuid
+  cat > "$2" <<EOF
+;; Your system.  Apply changes with:
+;;
+;;   sudo guix system reconfigure /etc/config.scm
+;;
+;; Possible settings:
+;;   kernel        "linux-lts", "linux", "linux-6.12", "linux-libre-lts"
+;;   graphics      "nvidia", "nvidia-open", "mesa"
+;;   audio         "pipewire", "pulseaudio", "none"
+;;   login-screen  "gdm", "sddm", "lightdm", "tuigreet", "none"
+;;   desktop       "none", "glasses", "gnome", "plasma", "xfce", "mate", "lxqt",
+;;                 "enlightenment", "sway", "hyprland", "niri", "river", "labwc",
+;;                 "i3", "awesome", "bspwm", "openbox", "qtile"
+;;   features      bluetooth, printing, firewall, power, zram, ssh, fonts, gaming,
+;;                 cleanup (of versions older than a month), snapshots
+;;   packages      programs for all users; see \`guix search'
+;;
+;; To change anything else, name the system below and inherit from it:
+;;
+;;   (define base (praxis-system ...))
+;;
+;;   (operating-system
+;;     (inherit base)
+;;     (services (cons (service tor-service-type)
+;;                     (operating-system-user-services base))))
+
+(use-modules (gnu)
+             (praxis system))
+
+(praxis-system
+ ;; Settings.
+$(sed "/^;/d" "$1" | sed "1s/^/ '/; 2,\$s/^/  /")
+ ;; Partitions, from the installation.
+ '((luks . $([[ -z $ENCRYPT ]] && echo '#f' || echo "\"$3\""))
+   (root . "$4")
+   (root-type . "$ROOT_TYPE")
+   (esp . "$5")
+   (home-pool? . $([[ $HOME_ON == zfs ]] && echo '#t' || echo '#f'))
+   (storage-pool? . $( ((${#STORAGE_DISKS[@]} > 0)) && echo '#t' || echo '#f'))
+   (removable? . $([[ -n $SYSTEM_DISK ]] && echo '#t' || echo '#f'))))
 EOF
 }
 
-# Have the new system create a pool when it starts: see configuration.scm.  The
+# Have the new system create a pool when it starts: see (praxis system).  The
 # live ISO has no ZFS, because it is disputed whether a kernel with the ZFS module
 # may be distributed.  The new system builds the module itself.
 create_pool_later() { # name mountpoint owner dataset-or-empty vdev...
@@ -311,13 +342,11 @@ prepare_disks() { # directory with the answers
     create_pool_later "$STORAGE" /storage "$owner" '' "${vdevs[@]}"
   fi
 
-  # Keep a configured copy on the new system for later changes.
-  cp -R --no-preserve=mode "$REPO" "$MNT/etc/system-config"
-  cp "$work/settings.scm" "$MNT/etc/system-config/settings.scm"
   [[ -z $ENCRYPT ]] || luks=$(cryptsetup luksUUID "$ROOT")
   root=$(blkid -s UUID -o value "$device")
   esp=$(blkid -s UUID -o value "$ESP")
-  write_disks "$MNT/etc/system-config/disks.scm" "$luks" "$root" "$esp"
+  write_configuration "$work/settings.scm" "$MNT/etc/config.scm" \
+    "$luks" "$root" "$esp"
 
   # For initialize_system, also if it has to be resumed.  The first boot empties
   # /tmp.
@@ -357,11 +386,11 @@ reopen_disks() {
     device=/dev/mapper/$MAPPED
   fi
   mount "$device" "$MNT"
-  if [[ ! -e $MNT/etc/shadow || ! -e $MNT/etc/system-config/disks.scm ]]; then
+  if [[ ! -e $MNT/etc/shadow || ! -e $MNT/etc/config.scm ]]; then
     release_disks || true
     die "that installation stopped while preparing the disks; start again without --resume"
   fi
-  esp=$(sed -n 's/^ *(*(esp \. "\(.*\)").*/\1/p' "$MNT/etc/system-config/disks.scm")
+  esp=$(sed -n 's/^ *(*(esp \. "\(.*\)").*/\1/p' "$MNT/etc/config.scm")
   mount "/dev/disk/by-uuid/$esp" "$MNT/efi"
 }
 
@@ -438,7 +467,7 @@ install_system() { # target
   saver=$!
   # The servers sometimes drop the connection: try again.
   for attempt in 1 2 3 4; do
-    ! initialize_system "$1/etc/system-config/configuration.scm" "$1" || return 0
+    ! initialize_system "$1/etc/config.scm" "$1" || return 0
     [[ $attempt -lt 4 ]] || return 1
     echo "That failed.  Trying again in $attempt min; finished downloads are kept."
     sleep $((attempt * 60))
@@ -479,7 +508,16 @@ clean_up() {
 }
 
 finish() {
+  local answer
   rm -rf "$MNT/tmp/guix-inst"
+  if [[ -z $UNATTENDED && -e $MNT/etc/zfs/key ]]; then
+    step "Saving the key of the ZFS pools"
+    echo "Without this key or the system disk, nobody can open the pools."
+    until PRAXIS_KEY=$MNT/etc/zfs/key "$REPO/modules/praxis/praxis.sh" save-key; do
+      read -rp "The key was not saved.  Try again? [Y/n]: " answer || break
+      [[ $answer != [nN]* ]] || break
+    done
+  fi
   release_disks || die "installed, but could not release the disks; restart now"
   name_partition "$(unfinished_partition)" "$FINISHED"
 
@@ -488,7 +526,10 @@ finish() {
 Done.  Restart with \`reboot', remove the USB stick and enter the disk passphrase.
 Then log in with your user name and password.
 
-The configuration is in /etc/system-config.  See INSTALL.md there to change it.
+To save the key of encrypted ZFS pools later, run \`sudo praxis save-key\`.
+
+Your system is described in /etc/config.scm, and your own programs and settings
+in ~/.config/guix/guix-home-config.scm.  To change them, see $URL
 EOF
 }
 

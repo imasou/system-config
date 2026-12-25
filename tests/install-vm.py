@@ -38,8 +38,8 @@ PASSPHRASE = "correct horse"            # these are from credentials.scm
 USER = "alice"
 PASSWORD = "alice-password"
 SERIAL_SHELL = "bash -l </dev/ttyS0 >/dev/ttyS0 2>&1"
-INSTALL = "/etc/system-config/install.sh"
-TESTS = "/etc/system-config/tests"
+INSTALL = "/etc/praxis/install.sh"
+TESTS = "/etc/praxis/tests"
 KEYS = {" ": "spc", "\n": "ret", "/": "slash", "-": "minus", ".": "dot",
         '"': "shift-apostrophe",
         ">": "shift-dot", "<": "shift-comma", "&": "shift-7", ";": "semicolon",
@@ -242,10 +242,10 @@ def check_system(system, network=True):
     system.run("test $(hostname) = testhost")
     system.run(f"test -e /home/{USER}/.xinitrc && command -v alacritty")
     # The new system can be changed without downloading the channels.
-    system.run("guix describe | grep nonguix")
+    system.run("guix describe | grep praxis && test ! -e /etc/praxis")
     if network:
         system.run("guix system build --no-grafts "
-                   "/etc/system-config/configuration.scm", 900)
+                   "/etc/config.scm", 900)
     system.run("herd status")
 
 
@@ -269,11 +269,28 @@ def check_tuigreet(system):
 
 def check_own_home(system):
     """Have the user change their own home environment."""
-    home = f"/home/{USER}/.config/guix/home.scm"
+    home = f"/home/{USER}/.config/guix/guix-home-config.scm"
     system.run(f"test $(stat -c %U {home}) = {USER}")
     system.run(f"sed -i 's/;; \"git\"/\"tree\"/' {home} && grep '^ *\"tree\"' {home}")
     system.run(f"su - {USER} -c 'guix home reconfigure {home}' 2>&1 | tail -n 30; "
                "test ${PIPESTATUS[0]} = 0", 1800)
+
+
+def check_praxis_command(system):
+    """Save the key, back up and restore, and clean up."""
+    system.run("cd /root && truncate -s 64M stick && truncate -s 2G backup && "
+               "losetup /dev/loop6 stick && losetup /dev/loop7 backup && "
+               "mkfs.fat /dev/loop6")
+    system.run("praxis save-key /dev/loop6 && mount /dev/loop6 /mnt && "
+               "cmp /etc/zfs/key /mnt/praxis-zfs-key-* && umount /mnt")
+    system.run("printf 'erase\\nbackup-password\\nbackup-password\\n' | "
+               "praxis backup-setup /dev/loop7", 120)
+    system.run("praxis backup-if-due", 300)
+    system.run("praxis backups | grep /home && ! mountpoint /run/praxis-backup")
+    system.run(f"praxis restore /root/restored && "
+               f"grep kept /root/restored/home/{USER}/file && "
+               "cmp /etc/zfs/key /root/restored/etc/zfs/key", 300)
+    system.run("praxis clean 2>&1 | tail -n 20; test -e /var/lib/praxis/clean", 900)
 
 
 def install_whole_disk(*arguments):
@@ -317,6 +334,7 @@ def install_whole_disk(*arguments):
             system.run(f"echo kept > /home/{USER}/file; echo kept > /storage/file")
             check_tuigreet(system)
             check_own_home(system)
+            check_praxis_command(system)
         # The system must not replace it at the next start.
         system.run(f"test -x /home/{USER}/.guix-home/profile/bin/tree")
         system.run("test ! -e /home/bob/.guix-home/profile/bin/tree")
@@ -364,6 +382,8 @@ def install_beside(*arguments):
     time.sleep(20)
     system.screenshot()
     system.run(f"pgrep -u {USER} -x glasses && pgrep -u {USER} -x stream")
+    # Glasses writes its settings when it first starts.
+    system.run(f"test -w /home/{USER}/.config/glasses/config.scm")
     system.restart()
 
 
@@ -426,7 +446,7 @@ def netboot(iso, code, variables, work):
                  f"{os.path.basename(live_iso)}\n")
     time.sleep(60)
     machine.shell("f3", ["", SERIAL_SHELL], 600)
-    machine.run("test -x /etc/system-config/install.sh")
+    machine.run("test -x /etc/praxis/install.sh")
     machine.run("findmnt / && losetup -a")
     # The live system must set up the network again by itself.
     machine.run("for i in $(seq 60); do getent hosts ci.guix.gnu.org && "

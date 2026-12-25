@@ -17,7 +17,7 @@
              (ice-9 match)
              (ice-9 vlist))
 
-(define %references "/etc/system-config-offline/references")
+(define %references "/etc/praxis-offline/references")
 
 ;; Guix has no public procedure for this, and its compiled modules lack the
 ;; private ones.  So load the source code of the module over the compiled one.
