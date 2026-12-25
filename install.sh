@@ -392,10 +392,11 @@ initialize_system() { # configuration target
 # busy.  The store and database stay on the target after a failure, so that the
 # next attempt continues where this one stopped.
 install_system() { # target
-  local rw=$1/tmp/guix-inst db=/var/guix/db live boot attempt saver=
+  local rw=$1/tmp/guix-inst db=/var/guix/db live boot attempt restarted=
   mkdir -p "$1/tmp"
   chmod 1777 "$1/tmp"
 
+  saver=                                # not local: the trap runs after the return
   herd stop guix-daemon
   trap '[[ -z $saver ]] || kill "$saver" || true
         herd stop guix-daemon || true; umount /var/guix/db || true
@@ -409,6 +410,7 @@ install_system() { # target
     rm -rf "$rw/db/db.sqlite"* "$rw/store/.links" "$rw/cache" "$1/gnu" "$1/var/guix"
     [[ ! -e $rw/saved.sqlite ]] || cp "$rw/saved.sqlite" "$rw/db/db.sqlite"
     mkdir "$rw/cache"
+    restarted=yes
   fi
   # The files only fit the live system they were made on.
   if [[ $(cat "$rw/live-system" 2>/dev/null) != "$live" || ! -e $rw/db/db.sqlite ]]; then
@@ -424,6 +426,9 @@ install_system() { # target
   mount -t overlay \
     -o "lowerdir=/gnu/store,upperdir=$rw/store,workdir=$rw/work" \
     none /gnu/store
+  if [[ -n $restarted ]]; then
+    guix repl -- "$REPO/installer/prune-database.scm" "$db/db.sqlite"
+  fi
   herd start guix-daemon $$             # join this mount namespace
 
   export XDG_CACHE_HOME=$rw/cache
