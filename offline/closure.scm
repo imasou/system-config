@@ -204,7 +204,8 @@ items and their references, which Guix looks up to graft packages."
      samples))
 
   (define (local? drv)
-    (and (not (nvidia-installer? drv))
+    ;; Downloads are impossible during the installation.
+    (and (not (fixed-output-derivation? drv))
          (or (not (hash-ref common (derivation-file-name drv)))
              (restricted? drv))))
 

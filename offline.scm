@@ -74,7 +74,8 @@
 (define %second
   `(((host-name . "second")
      (timezone . "Asia/Tokyo")
-     (locale . "fr_FR.utf8")
+     ;; Not one of the locales that every system has.
+     (locale . "nl_NL.utf8")
      (keyboard-layout "fr" "bepo")
      (desktop . "i3")
      (login-screen . "lightdm")
