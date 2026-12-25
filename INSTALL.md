@@ -26,12 +26,13 @@ download servers, and you have typed `erase`.
    | Network | Only needed for Wi-Fi, which the new system then uses too |
    | Disks | A whole disk, or existing partitions next to another system; optionally other disks for `/storage` |
    | File systems | ext4 or Btrfs for the system; `/home` on its own ZFS pool or with the system |
-   | Encryption | One passphrase unlocks all disks at every start. Always typed with the US layout |
+   | Encryption | One passphrase unlocks all disks at every start. Always typed with the US layout. "Strong" makes it harder to guess, but needs a [backup of a key](README.md#disk-layout) |
    | Host name | Name of the computer on the network |
    | Users | One or more, with passwords. Administrators can use `sudo` |
    | Root password | Off by default, because administrators do not need it |
    | Desktop | The [glasses](https://github.com/imasou/glasses) window manager by default; or another one, a desktop environment, or none |
    | Login screen | With `none`, log in as text and start the desktop by hand |
+   | Kernel | Long-term support, newest, an older one, or only free software |
    | Graphics | Chosen from your hardware; change it if you like |
    | Audio | PipeWire, PulseAudio or none |
    | Features | Gaming programs, fonts, firewall, compressed swap, Bluetooth, printing and so on |
@@ -94,7 +95,8 @@ See the [disk layout](README.md#disk-layout) for what the installer creates.
 ## Adding a disk later
 
 Create an encrypted pool on it with the same key. The system imports and mounts
-every pool at boot, so `configuration.scm` needs no change:
+every pool at boot, so `configuration.scm` needs no change. With strong
+encryption, use `keyformat=raw` and `/etc/zfs/key` instead:
 
 ```bash
 sudo zpool create -o ashift=12 -o autotrim=on \

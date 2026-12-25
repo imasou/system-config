@@ -19,7 +19,7 @@ GNU Guix System and Guix Home configuration for a gaming desktop.
 
 | File | Purpose |
 |------|---------|
-| `channels.scm` | Channels: official Guix, nonguix, glasses and stream, pinned |
+| `channels.scm` | Channels: official Guix, nonguix, and one with glasses and stream, pinned |
 | `configuration.scm` | Operating system: disks, ZFS, NVIDIA, programs, services |
 | `settings.scm`, `disks.scm` | Settings of one machine, written by the installer; see `examples/` |
 | `home.scm` | PipeWire and `~/.xinitrc` of every user |
@@ -48,13 +48,18 @@ once. The key for the pools is in `/etc/zfs/passphrase` on the encrypted root,
 and is the same passphrase, so the pools can also be unlocked on another
 machine. If a pool is missing, the system still boots, without its files.
 
-Besides official Guix, there are three channels.
+With strong encryption, the passphrase uses Argon2id instead of PBKDF2, which
+makes each guess need 512 MiB of memory. ZFS only has PBKDF2, so its pools get a
+random key in `/etc/zfs/key` instead. **Copy that file to a safe place:** without
+it or the system disk, nobody can open the pools.
+
+Besides official Guix, there are two channels.
 [nonguix](https://gitlab.com/nonguix/nonguix) has the NVIDIA driver, Steam, the
-kernel and firmware. [glasses](https://github.com/imasou/glasses) and
-[stream](https://github.com/imasou/stream) are the default window manager and its
-compositor, which are built on your computer. `guix pull` checks the signatures of
-Guix and nonguix. The other two have none, so it warns about them; their pinned
-commits fix their content.
+kernels and firmware. [guix-channel](https://github.com/imasou/guix-channel) has
+the default window manager, [glasses](https://github.com/imasou/glasses), and its
+compositor, [stream](https://github.com/imasou/stream), which are built on your
+computer. `guix pull` checks the signatures of Guix and nonguix. The other channel
+has none, so it warns about that; the pinned commit fixes its content.
 
 ## Usage
 
@@ -110,10 +115,10 @@ then installs next to another system (`tests/install-vm.py`).
 
 - Guix does not offer a prebuilt ZFS kernel module, for license reasons, so
   installing and updating build it locally.
-- The default kernel is nonguix's `linux-lts`, because ZFS does not support new
-  kernels right away.
-- GRUB reads the passphrase with the US keyboard layout, and supports only
-  PBKDF2 for LUKS2, which is weaker than Argon2. Use a long passphrase.
+- Long-term support kernels are the safest choice: ZFS and the NVIDIA driver do
+  not support new kernels right away. Before updating to a newer kernel, check
+  that `guix system build configuration.scm` works.
+- GRUB reads the passphrase with the US keyboard layout. Use a long passphrase.
 
 ## To do
 

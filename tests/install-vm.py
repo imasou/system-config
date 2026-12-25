@@ -6,8 +6,8 @@ Usage: install-vm.py ISO OVMF_CODE OVMF_VARS WORK-DIRECTORY [SCENARIO...]
 
 Runs both scenarios by default:
 
-whole-disk  Run install.sh on one system disk and two storage disks, encrypted and
-            with ZFS.  Cut the power during the installation and continue it, boot
+whole-disk  Run install.sh on one system disk and two storage disks, with strong
+            encryption, ZFS and the newest kernel.  Cut the power during the installation and continue it, boot
             the installed system, and check its users and file systems.  Then check
             that it still boots without the ZFS pools.
 beside      Install into an existing partition, next to another system, without
@@ -246,6 +246,7 @@ def install_whole_disk(*arguments):
     live.run(f"{INSTALL} --resume <<< '{PASSPHRASE}' 2>&1 | cat; "
              "test ${PIPESTATUS[0]} = 0", 3 * 3600)
     live.run("lsblk -nro PARTLABEL | grep guix-root")
+    live.run("cryptsetup luksDump /dev/vda2 | grep argon2id")
     live.restart()
 
     for name in "first-boot", "second-boot":
@@ -254,6 +255,8 @@ def install_whole_disk(*arguments):
         system.run("test $(findmnt -no FSTYPE /home) = zfs")
         system.run("test $(findmnt -no FSTYPE /storage) = zfs")
         system.run("test $(zfs get -Ho value encryption ssd/home) != off")
+        system.run("test $(zfs get -Ho value keyformat ssd) = raw")
+        system.run("uname -r | grep -v '^6'")        # the newest kernel
         system.run("zpool status -x | grep 'all pools are healthy'")
         system.run(f"test $(stat -c %U /storage) = {USER}")
         system.run("test -z \"$(ls /etc/zfs/create-*)\"")

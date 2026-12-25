@@ -12,6 +12,7 @@
              (gnu packages base)                ;coreutils
              (gnu packages bash)
              (gnu packages file-systems)        ;zfs
+             ((gnu packages linux) #:select (linux-libre-lts))
              (gnu services cups)
              (gnu services guix)                ;guix-home-service-type
              (gnu services lightdm)
@@ -21,7 +22,7 @@
              (gnu services sddm)
              (gnu services shepherd)
              (gnu services xorg)                ;startx-command-service-type
-             (nongnu packages linux)            ;linux-lts, linux-firmware
+             (nongnu packages linux)            ;kernels, linux-firmware
              (nongnu packages nvidia)           ;nvda
              (nongnu system linux-initrd)       ;microcode-initrd
              (nonguix channels)                 ;%nonguix-keys, %nonguix-substitute-urls
@@ -60,6 +61,16 @@
 ;; Whether /home is on the ZFS pool "ssd", and whether there is any pool.
 (define home-pool? (disk-setting 'home-pool? #t))
 (define zfs? (or home-pool? (disk-setting 'storage-pool? #t)))
+
+;; The ZFS module supports kernels up to a certain version, so check that it
+;; still builds when updating to a newer one.
+(define libre? (string=? "linux-libre-lts" (setting 'kernel "linux-lts")))
+(define %kernel
+  (match (setting 'kernel "linux-lts")
+    ("linux-lts" linux-lts)
+    ("linux" linux)
+    ("linux-6.12" linux-6.12)
+    ("linux-libre-lts" linux-libre-lts)))
 
 (define (feature? name)
   (member name (setting 'features '())))
@@ -361,11 +372,10 @@ done >&2
    (locale (assq-ref %settings 'locale))
    (keyboard-layout %keyboard-layout)
 
-   ;; LTS kernel: the ZFS module tracks LTS releases.
-   (kernel linux-lts)
+   (kernel %kernel)
    (kernel-loadable-modules (if zfs? (list `(,zfs "module")) '()))
-   (initrd microcode-initrd)
-   (firmware (list linux-firmware))
+   (initrd (if libre? base-initrd microcode-initrd))
+   (firmware (if libre? %base-firmware (list linux-firmware)))
 
    ;; GRUB asks for the disk passphrase.  The extra initrd holds a key for the
    ;; same partition, so that Linux does not ask again.  The "removable" GRUB

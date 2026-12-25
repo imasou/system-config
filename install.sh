@@ -124,8 +124,12 @@ EOF
 create_pool_later() { # name mountpoint owner dataset-or-empty vdev...
   local name=$1 mountpoint=$2 owner=$3 dataset=$4 encryption='' device devices=()
   shift 4
-  [[ -z $ENCRYPT ]] || encryption="-O encryption=on -O keyformat=passphrase \\
-  -O keylocation=file:///etc/zfs/passphrase"
+  case $ENCRYPT in
+    standard) encryption="-O encryption=aes-256-gcm -O keyformat=passphrase \\
+  -O keylocation=file:///etc/zfs/passphrase" ;;
+    strong) encryption="-O encryption=aes-256-gcm -O keyformat=raw \\
+  -O keylocation=file:///etc/zfs/key" ;;
+  esac
   for device in "$@"; do
     [[ $device != /dev/* ]] || devices+=("$device")
   done
@@ -190,6 +194,7 @@ partition_system_disk() {
 prepare_disks() { # directory with the answers
   local work=$1 disk device luks='' root esp owner=0 vdevs=()
   local SYSTEM_DISK ROOT_GIB ESP ROOT HOME_PARTITION ROOT_TYPE HOME_ON ENCRYPT
+  local pbkdf=(--pbkdf pbkdf2)
   local STORAGE_DISKS STORAGE_LAYOUT
   # shellcheck source=/dev/null
   source "$work/plan.sh"
@@ -213,10 +218,14 @@ prepare_disks() { # directory with the answers
 
   device=$ROOT
   if [[ -n $ENCRYPT ]]; then
-    # GRUB can only unlock LUKS2 with PBKDF2 keys.  The second key is random, so
-    # it needs no slow derivation.
+    # Argon2id needs much memory for every guess, which makes guessing on graphics
+    # cards slow.  GRUB computes it several times slower than Linux.
+    [[ $ENCRYPT != strong ]] || pbkdf=(--pbkdf argon2id --pbkdf-memory 524288
+      --pbkdf-parallel 1 --pbkdf-force-iterations 4)
+    # The second key is random, so it needs no slow derivation.
     (umask 077; head -c 4096 /dev/urandom > "$work/key-file.bin")
-    cryptsetup luksFormat --batch-mode --type luks2 --pbkdf pbkdf2 \
+    cryptsetup luksFormat --batch-mode --type luks2 --cipher aes-xts-plain64 \
+      --key-size 512 "${pbkdf[@]}" \
       --key-file "$KEY_FILE" "$ROOT"
     cryptsetup luksAddKey --batch-mode --key-file "$KEY_FILE" \
       --pbkdf pbkdf2 --pbkdf-force-iterations 1000 \
@@ -235,7 +244,13 @@ prepare_disks() { # directory with the answers
   mount "$ESP" "$MNT/efi"
 
   if [[ -n $ENCRYPT ]]; then
-    install -m 400 "$KEY_FILE" "$MNT/etc/zfs/passphrase"
+    if [[ $ENCRYPT == strong ]]; then
+      # ZFS only has PBKDF2: with the passphrase, its pools would be the easier
+      # target.
+      (umask 077; head -c 32 /dev/urandom > "$MNT/etc/zfs/key")
+    else
+      install -m 400 "$KEY_FILE" "$MNT/etc/zfs/passphrase"
+    fi
     (cd "$work" && echo key-file.bin | cpio --quiet -oH newc) > "$work/key-file.cpio"
     install -m 000 "$work/key-file.cpio" "$MNT/key-file.cpio"
   fi
@@ -266,6 +281,7 @@ prepare_disks() { # directory with the answers
     install -m 600 "$work/wifi.nmconnection" \
       "$MNT/etc/NetworkManager/system-connections/wifi.nmconnection"
   fi
+  sync                                  # --resume needs these files
 }
 
 # The root partition of an interrupted installation, if there is one.
@@ -311,17 +327,26 @@ release_disks() {
 # busy.  The store and database stay on the target after a failure, so that the
 # next attempt continues where this one stopped.
 install_system() { # target
-  local rw=$1/tmp/guix-inst db=/var/guix/db live boot attempt
+  local rw=$1/tmp/guix-inst db=/var/guix/db live boot attempt saver=
   mkdir -p "$1/tmp"
   chmod 1777 "$1/tmp"
 
   herd stop guix-daemon
-  trap 'herd stop guix-daemon || true; umount /var/guix/db || true
+  trap '[[ -z $saver ]] || kill "$saver" || true
+        herd stop guix-daemon || true; umount /var/guix/db || true
         herd start guix-daemon || true' EXIT
 
-  # They only fit the live system they were made on.
   live=$(readlink -f /run/current-system)
-  if [[ $(cat "$rw/live-system" 2>/dev/null) != "$live" ]]; then
+  boot=$(cat /proc/sys/kernel/random/boot_id)
+  if [[ -e $rw/boot && $(cat "$rw/boot") != "$boot" ]]; then
+    # After a power cut, go back to the last saved database, whose files are all
+    # on the disk: see save-database.scm.  Copy the system from the start.
+    rm -rf "$rw/db/db.sqlite"* "$rw/store/.links" "$rw/cache" "$1/gnu" "$1/var/guix"
+    [[ ! -e $rw/saved.sqlite ]] || cp "$rw/saved.sqlite" "$rw/db/db.sqlite"
+    mkdir "$rw/cache"
+  fi
+  # The files only fit the live system they were made on.
+  if [[ $(cat "$rw/live-system" 2>/dev/null) != "$live" || ! -e $rw/db/db.sqlite ]]; then
     rm -rf "$rw"
     mkdir -p "$rw/store" "$rw/work" "$rw/cache"
     chown 0:30000 "$rw/store"           # guixbuild, as Guix's installer does
@@ -337,14 +362,10 @@ install_system() { # target
   herd start guix-daemon $$             # join this mount namespace
 
   export XDG_CACHE_HOME=$rw/cache
-  # Guix does not wait until its files are on the disk.  After a power cut, some
-  # that it believes complete can be empty.
-  boot=$(cat /proc/sys/kernel/random/boot_id)
-  if [[ -e $rw/boot && $(cat "$rw/boot") != "$boot" ]]; then
-    echo "Checking the downloaded files (takes a few minutes)"
-    guix gc --verify=contents,repair || true
-  fi
   echo "$boot" > "$rw/boot"
+  guix repl -- "$REPO/installer/save-database.scm" \
+    "$db/db.sqlite" "$rw/saved.sqlite" &
+  saver=$!
   # The servers sometimes drop the connection: try again.
   for attempt in 1 2 3 4; do
     ! guix system init "$1/etc/system-config/configuration.scm" "$1" || return 0

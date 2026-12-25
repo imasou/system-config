@@ -50,6 +50,7 @@
     (keyboard-layout "us")              ;layout, and optionally a variant
     (desktop . "glasses")               ;these are explained in configuration.scm
     (login-screen . "lightdm")
+    (kernel . "linux-lts")
     (graphics . #f)                     ;#f: choose by the hardware
     (audio . "pipewire")
     (features "firewall" "zram" "fonts" "gaming")
@@ -61,7 +62,7 @@
     (partitions . #f)
     (root-type . "ext4")                ;or "btrfs"
     (home . "zfs")                      ;own ZFS pool, or "root": with the system
-    (encryption? . #t)
+    (encryption . "standard")           ;or "strong" or "none"
     (storage-disks)
     (storage-layout . #f)))             ;"mirror", "raidz1", "raidz2" or "none"
 
@@ -78,6 +79,7 @@
        alist))
 
 (define (answer key) (assq-ref answers key))
+(define (encrypted?) (not (equal? "none" (answer 'encryption))))
 (define (credential key) (assq-ref credentials key))
 (define (answer! key value) (set! answers (update answers key value)))
 (define (credential! key value)
@@ -121,6 +123,18 @@
     ("gdm" . "from GNOME")
     ("sddm" . "from KDE Plasma")
     ("lightdm" . "light, for any desktop")))
+
+;; ZFS and the NVIDIA driver must support them: see problems.
+(define %kernels
+  '(("linux-lts" . "long-term support, recommended")
+    ("linux" . "newest, for new hardware")
+    ("linux-6.12" . "older long-term support")
+    ("linux-libre-lts" . "only free software; no NVIDIA driver, less Wi-Fi")))
+
+(define %encryptions
+  '(("standard" . "AES-256; the passphrase also opens the ZFS pools")
+    ("strong" . "AES-256, and much harder to guess; slower start")
+    ("none" . "anyone with the disks can read your files")))
 
 (define %graphics
   '(("nvidia" . "NVIDIA, proprietary driver")
@@ -237,7 +251,9 @@
     ((assoc (answer 'root-type) %root-types)
      "The file system of the system is not known.")
     ((assoc (answer 'home) %homes) "The place for /home is not known.")
-    ((or (not (answer 'encryption?))
+    ((assoc (answer 'encryption) %encryptions)
+     "The kind of encryption is not known.")
+    ((or (not (encrypted?))
          (valid-passphrase? (credential 'disk-passphrase)))
      "Set the disk passphrase.")
     ((valid-host-name? (answer 'host-name)) "The host name is not valid.")
@@ -249,6 +265,11 @@
     ((assoc (answer 'login-screen) %login-screens)
      "The login screen is not known.")
     ((assoc (answer 'graphics) %graphics) "Choose a graphics driver.")
+    ((assoc (answer 'kernel) %kernels) "The kernel is not known.")
+    ((not (and (equal? "linux-libre-lts" (answer 'kernel))
+               (member (answer 'graphics) '("nvidia" "nvidia-open"))))
+     "The NVIDIA driver does not work with linux-libre-lts: choose another \
+kernel, or mesa.")
     ((assoc (answer 'audio) %audio) "The sound server is not known.")
     ((every (cut assoc <> %features) (answer 'features))
      "A feature is not known.")
@@ -818,13 +839,21 @@ from that system." (disk-items (list-disks)))
           (message "File systems" "Choose the partitions under Disks again."))))))
 
 (define (configure-encryption)
-  (match (choose "Encryption" "Encrypt the disks?"
-                 '(("Encrypt" . "ask for a passphrase at every start")
-                   ("None" . "anyone with the disks can read your files"))
-                 #:default (if (answer 'encryption?) "Encrypt" "None"))
+  (match (choose "Encryption" "How to encrypt the disks:" %encryptions
+                 #:default (answer 'encryption))
     (#f #f)
-    ("Encrypt" (answer! 'encryption? #t) (configure-passphrase))
-    ("None" (answer! 'encryption? #f) (credential! 'disk-passphrase #f))))
+    ("none" (answer! 'encryption "none") (credential! 'disk-passphrase #f))
+    (kind
+     (when (string=? kind "strong")
+       (message "Encryption" "Every guess of the passphrase takes 512 MiB of \
+memory, here and at every start, which then takes longer.  Use a long \
+passphrase, such as six random words: it matters more than anything else.
+
+ZFS pools get a random key, which is on the encrypted system disk.  WITHOUT \
+THAT DISK, THEIR FILES ARE LOST: after the installation, copy /etc/zfs/key to a \
+safe place."))
+     (answer! 'encryption kind)
+     (configure-passphrase))))
 
 (define (configure-passphrase)
   ;; GRUB always uses the US layout, so use it here too: the same keys then give
@@ -1196,7 +1225,7 @@ has the stick")
                (filter (match-lambda
                          ((key . _)
                           (memq key '(host-name timezone locale keyboard-layout
-                                      desktop login-screen graphics audio
+                                      desktop login-screen kernel graphics audio
                                       features packages users))))
                        answers))
   (write-file (output "plan.sh") #o600
@@ -1212,7 +1241,7 @@ has the stick")
                         (if (string=? "zfs" (answer 'home)) (partition 'home) ""))
                 (format port "ROOT_TYPE=~a~%HOME_ON=~a~%ENCRYPT=~a~%"
                         (answer 'root-type) (answer 'home)
-                        (if (answer 'encryption?) "yes" ""))
+                        (if (encrypted?) (answer 'encryption) ""))
                 (format port "STORAGE_DISKS=(~{~a~^ ~})~%STORAGE_LAYOUT=~a~%"
                         (map path (answer 'storage-disks))
                         (if (> (length (answer 'storage-disks)) 1)
@@ -1305,9 +1334,10 @@ Keyboard: ~a\n"
                                     (answer 'root-type)
                                     (if (string=? (answer 'home) "zfs")
                                         ", ZFS for /home" "")))
-                ("Encryption" . ,(cond ((not (answer 'encryption?)) "none")
+                ("Encryption" . ,(cond ((not (encrypted?)) "none")
                                        ((credential 'disk-passphrase)
-                                        "passphrase set")
+                                        (string-append (answer 'encryption)
+                                                       ", passphrase set"))
                                        (else "PASSPHRASE NOT SET")))
                 ("Host name" . ,(answer 'host-name))
                 ("Users" . ,(match (map user-name (answer 'users))
@@ -1317,6 +1347,7 @@ Keyboard: ~a\n"
                                         "set" "disabled"))
                 ("Desktop" . ,(answer 'desktop))
                 ("Login screen" . ,(answer 'login-screen))
+                ("Kernel" . ,(answer 'kernel))
                 ("Graphics" . ,(answer 'graphics))
                 ("Audio" . ,(answer 'audio))
                 ("Features" . ,(match (answer 'features)
@@ -1358,6 +1389,7 @@ Keyboard: ~a\n"
           ("Login screen"
            (configure-choice 'login-screen "Login screen"
                              "How to log in after a start:" %login-screens))
+          ("Kernel" (configure-choice 'kernel "Kernel" "Linux kernel:" %kernels))
           ("Graphics"
            (configure-choice 'graphics "Graphics" "Graphics driver:" %graphics))
           ("Audio" (configure-choice 'audio "Audio" "Sound server:" %audio))
