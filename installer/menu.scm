@@ -44,7 +44,7 @@
 (define offline? (file-exists? "/etc/system-config-offline"))
 
 (define answers
-  '((host-name . "guix-desktop")
+  `((host-name . "guix-desktop")
     (timezone . "UTC")
     (locale . "en_US.utf8")
     (keyboard-layout "us")              ;layout, and optionally a variant
@@ -53,7 +53,7 @@
     (kernel . "linux-lts")
     (graphics . #f)                     ;#f: choose by the hardware
     (audio . "pipewire")
-    (features "firewall" "zram" "fonts" "gaming")
+    (features "firewall" "zram" "fonts" ,@(if offline? '() '("gaming")))
     (packages)
     (users)                             ;alists: name, comment, admin?
     (system-disk . #f)                  ;disk to erase, or #f with partitions
@@ -147,7 +147,10 @@
     ("none" . "no sound server")))
 
 (define %features
-  '(("gaming" . "Steam, Wine, MangoHud and GameMode")
+  `(;; Steam may not be shared, so the offline ISO lacks it.
+    ,@(if offline?
+          '()
+          '(("gaming" . "Steam, Wine, MangoHud and GameMode")))
     ("fonts" . "fonts for most languages, and emoji")
     ("firewall" . "refuse incoming connections, except SSH")
     ("zram" . "compressed swap in memory")

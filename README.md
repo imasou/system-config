@@ -26,6 +26,8 @@ GNU Guix System and Guix Home configuration for a gaming desktop.
 | `install.sh` | Installer, started by the live ISO |
 | `installer/` | Its menu and the lists that the menu offers |
 | `live.scm` | Live installer ISO with the pinned Guix and this repository built in |
+| `netboot.scm`, `netboot/` | Small ISO that loads the live ISO over the network |
+| `offline.scm`, `offline/` | Live ISO that installs without a network |
 | `deploy.scm` | Optional `guix deploy` to a remote machine |
 | `.github/` | Workflow that builds the configurations on GitHub Actions |
 | `tests/` | Checks of the installer, including an install in a virtual machine |
@@ -98,18 +100,24 @@ with an error such as 504, run it again later; the system keeps working.
 
 GitHub Actions builds the system, the home environment and the live ISO on
 pushes to `main` and on pull requests, with the settings in `examples/`. The
-live ISO is skipped unless `live.scm`, `installer/data.scm`, `channels.scm` or
-`.github/` changed; start the workflow by hand to build it anyway. The
-summary on the page of each run shows the results, downloads and versions.
+live ISO is skipped unless `live.scm`, `netboot.scm`, `netboot/`,
+`installer/data.scm`, `channels.scm` or `.github/` changed; start the workflow by
+hand to build it anyway. The summary on the page of each run shows the results,
+downloads and versions.
 
-When started by hand, the workflow saves the live ISO as `live-iso` on the run
-page for 3 days. The ISO contains no ZFS module and no NVIDIA driver, because of
-their licenses: the installer downloads the sources and the driver, and the new
-system creates its ZFS pools when it first starts.
+When started by hand, the workflow also builds the netboot and offline ISOs, and
+saves all three on the run page for 3 days. With `release`, it publishes them,
+and the netboot ISO then knows the address of its live ISO.
 
-When started by hand with `install-test`, the workflow also runs `install.sh` in
-a virtual machine, cuts the power halfway, continues, and boots the result. It
-then installs next to another system (`tests/install-vm.py`).
+No ISO contains the ZFS module, the NVIDIA driver or Steam, because of their
+licenses, and the workflow checks this. The regular installer downloads the
+sources and the driver. For the offline ISO, the user downloads the driver from
+NVIDIA. The new system creates its ZFS pools when it first starts.
+
+When started by hand with `install-test`, the workflow also tests the ISOs in
+virtual machines (`tests/install-vm.py`). It installs with the live ISO, cuts the
+power halfway, continues, and boots the result; installs next to another system;
+installs with the offline ISO and no network; and starts the netboot ISO.
 
 ## Known limitations
 

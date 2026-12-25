@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# Builds the system, the home environment and the live ISO.  When
-# started by hand, it also saves the live ISO for download.
+# Builds the system, the home environment and the live ISO.  When started by hand,
+# it also builds the netboot and offline ISOs, and saves all three for download.
 name: Build
 
 on:
@@ -13,11 +13,14 @@ on:
   workflow_dispatch:
     inputs:
       save-iso:
-        description: Save the live ISO for download
+        description: Save the ISOs for download
         type: boolean
         default: true
       install-test:
-        description: Install from the live ISO in a virtual machine
+        description: Test the ISOs in virtual machines
+        type: boolean
+      release:
+        description: Publish the ISOs, which the netboot ISO needs to work by itself
         type: boolean
 
 permissions:
@@ -45,6 +48,7 @@ jobs:
         env:
           EVENT: ${{ github.event_name }}
           BEFORE: ${{ github.event.before }}
+          SAVE: ${{ inputs.save-iso || inputs.release }}
         run: |
           set -euo pipefail
           # A pull request is checked out as a merge into its base branch.
@@ -54,17 +58,26 @@ jobs:
                   git fetch --quiet --depth=1 origin "$base" || base= ;;
             *) base= ;;
           esac
-          # Not compressed, which saves time.
+          # The ISO is not compressed when nobody downloads it, which saves time.
+          type=uncompressed-iso9660
+          [[ $EVENT != workflow_dispatch ]] || type=iso9660
           builds='[
             {"name": "system", "command": "system build configuration.scm"},
             {"name": "home", "command": "home build home.scm"},
-            {"name": "live ISO", "command": "system image -t uncompressed-iso9660 --root=result live.scm"}
+            {"name": "live ISO", "command": "system image -t TYPE --root=result live.scm"}
           ]'
+          builds=${builds/TYPE/$type}
+          if [[ $EVENT == workflow_dispatch ]]; then
+            # Compressing the offline ISO takes over an hour.
+            [[ $SAVE == true ]] || type=uncompressed-iso9660
+            builds=$(jq --arg type "$type" '. + [{"name": "offline ISO", "command":
+              "system image -t \($type) --root=result offline.scm"}]' <<< "$builds")
+          fi
           # The live ISO is the slowest build: skip it if nothing it is built
           # from has changed.
           if [[ -n $base ]] &&
-             git diff --quiet "$base" HEAD -- live.scm installer/data.scm \
-               channels.scm .github; then
+             git diff --quiet "$base" HEAD -- live.scm netboot.scm netboot \
+               installer/data.scm channels.scm .github; then
             builds=$(jq 'map(select(.name != "live ISO"))' <<< "$builds")
           fi
           echo "builds=$(jq -c . <<< "$builds")" | tee -a "$GITHUB_OUTPUT"
@@ -115,7 +128,9 @@ jobs:
     # Each output is set by one of the builds only.
     outputs:
       versions: ${{ steps.versions.outputs.versions }}
-      iso-sha256: ${{ steps.iso.outputs.sha256 }}
+      live-sha256: ${{ steps.iso.outputs.live-sha256 }}
+      offline-sha256: ${{ steps.iso.outputs.offline-sha256 }}
+      provided: ${{ steps.provided.outputs.file }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - name: Install Guix
@@ -143,12 +158,12 @@ jobs:
       - name: Check the installer
         if: matrix.name == 'system'
         run: |
-          "$(guix build shellcheck)/bin/shellcheck" install.sh
+          "$(guix build shellcheck)/bin/shellcheck" install.sh netboot/*.sh tests/*.sh
           INSTALLER_DATA=$(guix build -f installer/data.scm)
           export INSTALLER_DATA
           guix repl -- tests/menu.scm
       - name: Fill in example settings
-        if: matrix.name != 'live ISO'       # which ships without them
+        if: ${{ !endsWith(matrix.name, 'ISO') }}    # they ship without them
         run: cp examples/settings.scm examples/disks.scm .
       - name: Build
         # Guix's builder of the manual database sometimes crashes: try again if a
@@ -166,36 +181,111 @@ jobs:
         run: |
           versions=$(guix repl -- .github/versions.scm)
           echo "versions=$versions" | tee -a "$GITHUB_OUTPUT"
-      - name: Prepare the live ISO for download
-        id: iso
-        if: inputs.save-iso && matrix.name == 'live ISO'
+      - name: Build the netboot ISO
+        if: github.event_name == 'workflow_dispatch' && matrix.name == 'live ISO'
+        env:
+          # Only a release has an address that works without signing in.
+          NETBOOT_URL: ${{ inputs.release && format('{0}/{1}/releases/download/iso-{2}/live.iso',
+            github.server_url, github.repository, github.run_number) || '' }}
+        run: guix build -f netboot.scm --root=netboot-result --verbosity=1
+      - name: Check that the ISO may be shared
+        if: endsWith(matrix.name, 'ISO')
         run: |
-          cp -L result live.iso
-          sha256=$(sha256sum live.iso | cut -d ' ' -f 1)
-          echo "sha256=$sha256" | tee -a "$GITHUB_OUTPUT"
-          ls -lh live.iso
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends xorriso
+          for iso in result netboot-result; do
+            [[ ! -e $iso ]] || tests/check-iso.sh "$(readlink -f "$iso")"
+          done
+      - name: List what the offline ISO leaves to the user
+        id: provided
+        if: matrix.name == 'offline ISO'
+        run: |
+          file=$(xorriso -indev "$(readlink -f result)" \
+            -find /gnu/store -name '*-provided' -exec echo 2>/dev/null | tr -d "'")
+          xorriso -osirrox on -indev "$(readlink -f result)" \
+            -extract "$file" provided 2>/dev/null
+          cat provided
+          echo "file=$(cat provided)" >> "$GITHUB_OUTPUT"
+      - name: Prepare the ISOs for download
+        id: iso
+        if: (inputs.save-iso || inputs.release) && endsWith(matrix.name, 'ISO')
+        env:
+          NAME: ${{ matrix.name }}
+        run: |
+          mkdir iso
+          if [[ $NAME == 'live ISO' ]]; then
+            cp -L result iso/live.iso
+            cp -L netboot-result iso/netboot.iso
+            # The licences of the firmware, for a release.
+            firmware=$(guix build -S -e '(@ (nongnu packages linux) linux-firmware)')
+            mkdir firmware
+            tar -xf "$firmware" -C firmware --strip-components=1 --wildcards \
+              '*/WHENCE' '*/LICEN[CS]E*'
+            tar -caf iso/firmware-licences.tar.gz firmware
+          else
+            cp -L result iso/offline.iso
+          fi
+          sums=$(cd iso && sha256sum -- *.iso | jq -Rn '[inputs / "  " | {(.[1]): .[0]}] | add')
+          echo "${NAME%% *}-sha256=$(jq -c . <<< "$sums")" | tee -a "$GITHUB_OUTPUT"
+          ls -lh iso
       - name: Save the live ISO
-        if: inputs.save-iso && matrix.name == 'live ISO'
+        if: (inputs.save-iso || inputs.release) && matrix.name == 'live ISO'
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: live-iso
-          path: live.iso
+          path: iso/live.iso
           retention-days: 3
+          compression-level: 0
           if-no-files-found: error
-      - name: Install in a virtual machine
-        if: inputs.install-test && matrix.name == 'live ISO'
-        run: |
-          sudo apt-get update -q
-          sudo apt-get install -qy --no-install-recommends \
-            qemu-system-x86 qemu-utils ovmf
-          sudo chmod 666 /dev/kvm
-          python3 tests/install-vm.py "$(readlink -f result)" \
-            /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_VARS_4M.fd "$PWD/vm"
-      - name: Keep the logs and screenshots
-        if: always() && inputs.install-test && matrix.name == 'live ISO'
+      - name: Save the netboot ISO
+        if: (inputs.save-iso || inputs.release) && matrix.name == 'live ISO'
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
-          name: install-test
+          name: netboot-iso
+          path: |
+            iso/netboot.iso
+            iso/firmware-licences.tar.gz
+          retention-days: 3
+          compression-level: 0
+          if-no-files-found: error
+      - name: Save the offline ISO
+        if: (inputs.save-iso || inputs.release) && matrix.name == 'offline ISO'
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: offline-iso
+          path: iso/offline.iso
+          retention-days: 3
+          compression-level: 0
+          if-no-files-found: error
+      - name: Test in virtual machines
+        if: inputs.install-test && endsWith(matrix.name, 'ISO')
+        env:
+          NAME: ${{ matrix.name }}
+        run: |
+          set -euo pipefail
+          sudo apt-get install -qy --no-install-recommends \
+            mtools qemu-system-x86 qemu-utils ovmf
+          sudo chmod 666 /dev/kvm
+          try() { # ISO SCENARIO...
+            python3 tests/install-vm.py "$(readlink -f "$1")" \
+              /usr/share/OVMF/OVMF_CODE_4M.fd /usr/share/OVMF/OVMF_VARS_4M.fd \
+              "$PWD/vm" "${@:2}"
+          }
+          if [[ $NAME == 'live ISO' ]]; then
+            LIVE_ISO=$PWD/result try netboot-result netboot
+            try result whole-disk beside
+          else
+            # Download the driver from NVIDIA, like the user has to.
+            read -r hash url < provided
+            curl -fsSL --retry 3 -O "$url"
+            sha256sum --check <<< "$hash  ${url##*/}"
+            NVIDIA_INSTALLER=$PWD/${url##*/} try result offline
+          fi
+      - name: Keep the logs and screenshots
+        if: always() && inputs.install-test && endsWith(matrix.name, 'ISO')
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: ${{ matrix.name == 'live ISO' && 'install-test' || 'offline-install-test' }}
           path: |
             vm/*/*.log
             vm/*/*.png
@@ -216,6 +306,42 @@ jobs:
         if: always()
         run: df -h /
 
+  # Publish the ISOs.  The address of live.iso is built into netboot.iso.
+  release:
+    needs: build                        # all of them, and their tests, passed
+    if: inputs.release
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write                   # create the release
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - name: Download the ISOs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download "$GITHUB_RUN_ID" --dir download \
+            -n live-iso -n netboot-iso -n offline-iso
+          mkdir iso
+          find download -type f -exec mv -t iso {} +
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PROVIDED: ${{ needs.build.outputs.provided }}
+        run: |
+          set -euo pipefail
+          cd iso
+          sha256sum -- *.iso > SHA256SUMS
+          # Files of a release must be smaller than 2 GiB.
+          [[ $(stat -c %s live.iso) -lt 2147483648 ]] ||
+            { echo "live.iso is too large, and netboot.iso expects one file" >&2; exit 1; }
+          split --bytes=2000M --numeric-suffixes=1 --suffix-length=1 \
+            offline.iso offline.iso.part
+          rm offline.iso
+          sed -e "s|@COMMIT@|$GITHUB_SHA|g" -e "s|@URL@|${PROVIDED#* }|g" \
+            -e "s|@SHA256@|${PROVIDED%% *}|g" ../.github/release.md > ../notes.md
+          gh release create "iso-$GITHUB_RUN_NUMBER" --target "$GITHUB_SHA" \
+            --title "Installer ISOs $GITHUB_RUN_NUMBER" --notes-file ../notes.md -- *
+
   # Show the results, downloads and versions on the page of the run.
   summary:
     needs: [channels, build]
@@ -231,5 +357,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
           VERSIONS: ${{ needs.build.outputs.versions }}
-          ISO_SHA256: ${{ needs.build.outputs.iso-sha256 }}
+          LIVE_SHA256: ${{ needs.build.outputs.live-sha256 }}
+          OFFLINE_SHA256: ${{ needs.build.outputs.offline-sha256 }}
+          PROVIDED: ${{ needs.build.outputs.provided }}
         run: python3 .github/summary.py | tee -a "$GITHUB_STEP_SUMMARY"

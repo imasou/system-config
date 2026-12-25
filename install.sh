@@ -28,6 +28,7 @@ FINISHED=guix-root
 REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)  # /etc links to the store
 SERVERS="https://bordeaux.guix.gnu.org https://ci.guix.gnu.org"
 NONGUIX_SERVER=https://substitutes.nonguix.org
+OFFLINE=/etc/system-config-offline              # only on the offline ISO
 
 die() { echo "error: $*" >&2; exit 1; }
 step() { printf '\n\033[1m==> %s\033[0m\n' "$*"; }
@@ -78,6 +79,7 @@ server_works() {
 # that accepts connections but does not answer.
 check_servers() {
   local server working=
+  [[ ! -e $OFFLINE ]] || return 0
   step "Checking the download servers"
   for server in $SERVERS; do
     if server_works "$server"; then
@@ -90,8 +92,39 @@ check_servers() {
   export SUBSTITUTE_URLS="$working$NONGUIX_SERVER"
 }
 
+# Copy the files that the offline ISO lacks for licence reasons from any connected
+# disk.  They are only needed for the NVIDIA driver.
+find_provided_files() { # directory with the answers
+  local hash url name partition mounted=$1/mounted provided=$1/provided
+  mkdir -p "$mounted" "$provided"
+  ! grep -qF '(graphics . "mesa")' "$1/settings.scm" || return 0
+  while read -r hash url; do
+    name=${url##*/}
+    step "Looking for $name"
+    for partition in $(lsblk -nrpo PATH,FSTYPE | awk 'NF == 2 { print $1 }'); do
+      mount -o ro "$partition" "$mounted" 2>/dev/null || continue
+      if [[ -f $mounted/$name ]]; then
+        echo "Found it on $partition"
+        cp "$mounted/$name" "$provided"
+      fi
+      umount "$mounted"
+      ! sha256sum --check --status <<< "$hash  $provided/$name" 2>/dev/null || continue 2
+    done
+    [[ ! -e $provided/$name ]] || echo "But it is damaged." >&2
+    cat >&2 <<EOT
+
+The NVIDIA driver is not on this ISO.  Download this file on another computer:
+  $url
+Copy it to a USB stick, not into a folder, and connect the stick.  Or choose
+"mesa" as the graphics driver.
+EOT
+    return 1
+  done < "$OFFLINE/provided"
+}
+
 # Compute the whole system from the answers in $1, with placeholders for the disks.
 check_configuration() {
+  local options=(--dry-run --no-grafts)
   step "Checking the configuration (takes a few minutes)"
   cp -R --no-preserve=mode "$REPO" "$1/check"   # the store copy is read-only
   cp "$1/settings.scm" "$1/check/settings.scm"
@@ -101,8 +134,12 @@ check_configuration() {
     write_disks "$1/check/disks.scm" 12345678-1234-1234-1234-123456789abc \
       12345678-1234-1234-1234-123456789abd ABCD-1234
   )
-  if ! guix system build --dry-run --no-grafts \
-    --substitute-urls="$SUBSTITUTE_URLS" "$1/check/configuration.scm" \
+  if [[ -e $OFFLINE ]]; then
+    options+=(--no-substitutes)
+  else
+    options+=(--substitute-urls="$SUBSTITUTE_URLS")
+  fi
+  if ! guix system build "${options[@]}" "$1/check/configuration.scm" \
     > "$1/check.log" 2>&1; then
     tail -n 30 "$1/check.log" >&2
     return 1
@@ -282,6 +319,13 @@ prepare_disks() { # directory with the answers
   esp=$(blkid -s UUID -o value "$ESP")
   write_disks "$MNT/etc/system-config/disks.scm" "$luks" "$root" "$esp"
 
+  # For initialize_system, also if it has to be resumed.  The first boot empties
+  # /tmp.
+  if [[ -e $work/provided ]]; then
+    mkdir -p "$MNT/tmp"
+    cp -R "$work/provided" "$MNT/tmp/provided"
+  fi
+
   # The first boot takes over the passwords in this file.
   install -m 600 "$work/shadow" "$MNT/etc/shadow"
   if [[ -e $work/wifi.nmconnection ]]; then
@@ -328,6 +372,19 @@ release_disks() {
 }
 
 # --- System ------------------------------------------------------------------
+
+# Like `guix system init', but without a network if this is the offline ISO.
+initialize_system() { # configuration target
+  local file
+  if [[ -e $OFFLINE ]]; then
+    for file in "$2"/tmp/provided/*; do
+      [[ ! -e $file ]] || guix download "file://$file" || return
+    done
+    guix repl -- "$REPO/offline/init.scm" "$1" "$2"
+  else
+    guix system init --substitute-urls="$SUBSTITUTE_URLS" "$1" "$2"
+  fi
+}
 
 # Install the configuration on $1, with downloads and builds going there instead
 # of to RAM.  Runs in a private mount namespace, like Guix's graphical installer:
@@ -381,8 +438,7 @@ install_system() { # target
   saver=$!
   # The servers sometimes drop the connection: try again.
   for attempt in 1 2 3 4; do
-    ! guix system init --substitute-urls="$SUBSTITUTE_URLS" \
-      "$1/etc/system-config/configuration.scm" "$1" || return 0
+    ! initialize_system "$1/etc/system-config/configuration.scm" "$1" || return 0
     [[ $attempt -lt 4 ]] || return 1
     echo "That failed.  Trying again in $attempt min; finished downloads are kept."
     sleep $((attempt * 60))
@@ -468,6 +524,9 @@ main() {
       || die "stopped before changing any disk"
     check_servers \
       || die "cannot reach the download servers; no disk was changed. Check the network and try again"
+    if [[ -e $OFFLINE ]]; then
+      find_provided_files "$WORK" || die "a file is missing; no disk was changed"
+    fi
     check_configuration "$WORK" \
       || die "the configuration does not work; no disk was changed"
     if [[ -n $dry_run ]]; then
