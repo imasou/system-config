@@ -61,8 +61,22 @@
                       #:follow-symlinks? #t))
                    '("rtl_nic" "tigon" "bnx2"))))))
 
+;; The initrd stops if one of its modules finds no hardware, as some of these do.
+;; So load them apart, and ignore failures.
+(define network-module-directory
+  ((@@ (gnu system linux-initrd) flat-linux-module-directory)
+   (operating-system-kernel live-os) %network-modules))
+
 (define fetch-live-iso
   #~(begin
+      (for-each (lambda (module)
+                  (catch #t
+                    (lambda ()
+                      ((@ (gnu build linux-modules)
+                          load-linux-modules-from-directory)
+                       (list module) #$network-module-directory))
+                    (const #f)))
+                '#$%network-modules)
       (setenv "PATH" (string-append #$busybox "/bin:" #$busybox "/sbin:"
                                     #$curl-minimal "/bin"))
       (zero? (system* "sh" #$(local-file "netboot/fetch.sh")
@@ -82,8 +96,7 @@
                 #:linux-modules
                 `(,@(operating-system-initrd-modules live-os)
                   ,@(file-system-modules (list root))
-                  "loop" "overlay"
-                  ,@%network-modules)
+                  "loop" "overlay")
                 #:helper-packages (list network-firmware)
                 #:pre-mount fetch-live-iso
                 #:volatile-root? #t)))

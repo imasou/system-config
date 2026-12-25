@@ -83,10 +83,12 @@ verify() {
 attempt() {
   local urls=$1
   connect || return 1
-  if [ -z "$urls" ]; then
+  while [ -z "$urls" ]; do
     printf 'Address of the live ISO (http://...): '
     read -r urls
-  fi
+    # Keys that were pressed too early for the boot menu also end up here.
+    case $urls in http://*|https://*) ;; *) urls='' ;; esac
+  done
   download "$urls" && verify
 }
 
