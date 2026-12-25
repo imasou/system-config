@@ -68,19 +68,26 @@ check_free() {
 server_works() {
   local attempt
   for attempt in 1 2 3; do
-    ! guix repl -- "$REPO/installer/check-server.scm" "$1" || return 0
+    ! timeout 30 guix repl -- "$REPO/installer/check-server.scm" "$1" || return 0
     sleep $((attempt * 5))
   done
   return 1
 }
 
+# Set SUBSTITUTE_URLS to the servers that work: Guix waits forever for a server
+# that accepts connections but does not answer.
 check_servers() {
   local server working=
   step "Checking the download servers"
   for server in $SERVERS; do
-    if server_works "$server"; then working=yes; fi
+    if server_works "$server"; then
+      working+="$server "
+    else
+      echo "Going on without $server"
+    fi
   done
-  [[ -n $working ]] && server_works "$NONGUIX_SERVER"
+  [[ -n $working ]] && server_works "$NONGUIX_SERVER" || return 1
+  export SUBSTITUTE_URLS="$working$NONGUIX_SERVER"
 }
 
 # Compute the whole system from the answers in $1, with placeholders for the disks.
@@ -94,7 +101,8 @@ check_configuration() {
     write_disks "$1/check/disks.scm" 12345678-1234-1234-1234-123456789abc \
       12345678-1234-1234-1234-123456789abd ABCD-1234
   )
-  if ! guix system build --dry-run --no-grafts "$1/check/configuration.scm" \
+  if ! guix system build --dry-run --no-grafts \
+    --substitute-urls="$SUBSTITUTE_URLS" "$1/check/configuration.scm" \
     > "$1/check.log" 2>&1; then
     tail -n 30 "$1/check.log" >&2
     return 1
@@ -368,10 +376,12 @@ install_system() { # target
   saver=$!
   # The servers sometimes drop the connection: try again.
   for attempt in 1 2 3 4; do
-    ! guix system init "$1/etc/system-config/configuration.scm" "$1" || return 0
+    ! guix system init --substitute-urls="$SUBSTITUTE_URLS" \
+      "$1/etc/system-config/configuration.scm" "$1" || return 0
     [[ $attempt -lt 4 ]] || return 1
     echo "That failed.  Trying again in $attempt min; finished downloads are kept."
     sleep $((attempt * 60))
+    check_servers || true               # another one may work now
   done
 }
 
