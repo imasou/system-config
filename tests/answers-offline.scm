@@ -5,6 +5,7 @@
  (keyboard-layout "us")
  (desktop . "glasses")
  (login-screen . "lightdm")
+ (kernel . "linux-lts")
  (graphics . "nvidia")
  (audio . "pipewire")
  (features "snapshots" "firewall" "zram" "fonts")

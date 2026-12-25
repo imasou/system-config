@@ -18,14 +18,9 @@
           "897c1a470da759236cc11798f4e0a5f7d4d59fbc"
           (openpgp-fingerprint
            "2A39 3FFF 68F4 EF7A 3D29  12AF 6F51 20A0 22FB B2D5"))))
-      ;; These two have no signatures to check; the commit fixes their content.
+      ;; This one has no signatures to check; the commit fixes its content.
       (channel
-        (name 'stream)                  ;compositor
-        (url "https://github.com/imasou/stream")
+        (name 'imasou)                  ;glasses, stream
+        (url "https://github.com/imasou/guix-channel")
         (branch "main")
-        (commit "837e9e6f95cebb917276cdc948107d055916e561"))
-      (channel
-        (name 'glasses)                 ;window manager
-        (url "https://github.com/imasou/glasses")
-        (branch "main")
-        (commit "b49b32a41e9a275d2f7feb994d85bbc24b5d5751")))
+        (commit "0a975dbad77f88ef7a2af5dd79747bda50914c92")))

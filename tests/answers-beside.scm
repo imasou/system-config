@@ -15,4 +15,4 @@
  (partitions (esp . "/dev/vda1") (root . "/dev/vda3") (home . #f))
  (root-type . "btrfs")
  (home . "root")
- (encryption? . #f))
+ (encryption . "none"))

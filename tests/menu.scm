@@ -72,10 +72,11 @@
      1 (with-state (answer! key value) (length (problems)))))
  '(system-disk root-size root-size storage-disks storage-disks storage-layout
    storage-layout host-name timezone locale keyboard-layout users desktop
-   login-screen graphics audio features packages)
+   login-screen graphics audio features packages kernel kernel encryption)
  '("/dev/sdz" 39 95 ("/dev/vdb" "/dev/vdb") ("/dev/sdz" "/dev/vdc") #f
    "raidz1" "-x" "Mars/Base" "de_DE" ("us" "nope") () "windows"
-   "xdm" #f "oss" ("firewall" "nope") ("htop" "no-such-package")))
+   "xdm" #f "oss" ("firewall" "nope") ("htop" "no-such-package")
+   "linux-zen" #f "weak"))
 
 (define (partitions esp root home)
   (define (path number) (and number (format #f "/dev/vdd~a" number)))
@@ -107,12 +108,17 @@
  '("jos\xe9;" "b\xfc;ro" "a b" ""))
 (test-assert "a full name can have accents" (valid-comment? "Jos\xe9; M\xfc;ller"))
 (test-assert "a full name has no colon" (not (valid-comment? "a:b")))
+(test-equal "no NVIDIA driver with linux-libre" '(1 0)
+  (map (lambda (graphics)
+         (with-state (answer! 'kernel "linux-libre-lts")
+                     (answer! 'graphics graphics) (length (problems))))
+       '("nvidia" "mesa")))
 (test-equal "graphics drivers"
   '("mesa" "nvidia" "nvidia-open" "nvidia-open")
   (map graphics-for-nvidia-ids
        '(() ("0x2684") ("0x2b85") ("0x1f08" "0x2f04"))))
 (test-equal "no encryption needs no passphrase" '()
-  (with-state (answer! 'encryption? #f) (credential! 'disk-passphrase #f)
+  (with-state (answer! 'encryption "none") (credential! 'disk-passphrase #f)
               (problems)))
 
 (test-equal "a user without a password" 1
@@ -161,7 +167,7 @@
       (and (string-contains settings "alice")
            (not (string-contains settings "$6$"))
            (string=? plan "SYSTEM_DISK=/dev/vda\nROOT_GIB=60\n\
-ESP=\nROOT=\nHOME_PARTITION=\nROOT_TYPE=ext4\nHOME_ON=zfs\nENCRYPT=yes\n\
+ESP=\nROOT=\nHOME_PARTITION=\nROOT_TYPE=ext4\nHOME_ON=zfs\nENCRYPT=strong\n\
 STORAGE_DISKS=(/dev/vdb /dev/vdc)\nSTORAGE_LAYOUT=mirror\n")
            (string-prefix? "root:!:" shadow)
            (string-contains shadow "\nalice:$6$")))))

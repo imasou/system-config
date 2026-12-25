@@ -6,6 +6,7 @@
  (keyboard-layout "us")                 ;layout, and optionally a variant
  (desktop . "glasses")                  ;see %desktops in configuration.scm
  (login-screen . "lightdm")             ;"gdm", "sddm", "lightdm" or "none"
+ (kernel . "linux-lts")                 ;or "linux", "linux-6.12", "linux-libre-lts"
  (graphics . "nvidia")                  ;"nvidia", "nvidia-open" or "mesa"
  (audio . "pipewire")                   ;"pipewire", "pulseaudio" or "none"
  ;; Any of bluetooth, printing, firewall, power, zram, ssh, fonts, gaming and
