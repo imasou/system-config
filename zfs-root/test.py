@@ -165,6 +165,10 @@ def main():
         print(f"starting {name}", flush=True)
         return Machine(work, name, disk.path, code, f"{work}/vars.fd")
 
+    # ZFS recognizes a pool that another computer uses by this number.
+    if not os.path.exists("/etc/hostid"):
+        run("zgenhostid")
+
     disk.create()
     os.makedirs(f"{root}/boot/guix/deleted-system")
     run("guix", "system", "init", "-L", HERE, f"{HERE}/example.scm", root)
@@ -191,7 +195,8 @@ def main():
     machine.log_in()
     check(machine.run("cat /root/file /home/alice/file").count("kept") == 2,
           "files are kept over a restart")
-    check("is healthy" in machine.run("zpool status -x"), "the pool is healthy")
+    check("pools are healthy" in machine.run("zpool status -x"),
+          "the pool is healthy")
     # As if the power had failed before the new kernel was copied.
     machine.run("sed -i 's|/guix/[^/ ]*/bzImage|/guix/missing/bzImage|' "
                 "/boot/grub/grub.cfg")
@@ -210,7 +215,7 @@ def main():
     disk.attach()
     run("zpool", "import", "-f", "-N", "rpool")
     run("sync")
-    shutil.copy(disk.path, f"{work}/used.img")
+    run("cp", "--sparse=always", disk.path, f"{work}/used.img")
     run("zpool", "export", "rpool")
     disk.detach()
     disk.path = f"{work}/used.img"
