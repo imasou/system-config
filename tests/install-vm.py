@@ -7,8 +7,8 @@ Usage: install-vm.py ISO OVMF_CODE OVMF_VARS WORK-DIRECTORY SCENARIO...
 whole-disk  Run install.sh on one system disk and two storage disks, with strong
             encryption, ZFS and the newest kernel.  Cut the power during the
             installation and continue it, boot the installed system, and check its
-            users and file systems.  Then check that it still boots without the ZFS
-            pools.
+            users and file systems.  Then check that it still boots without the
+            ZFS pools.
 beside      Install into an existing partition, next to another system, without
             encryption and ZFS, and start glasses with startx.
 offline     Install the NVIDIA driver from the offline ISO, without a network.
@@ -32,6 +32,7 @@ import subprocess
 import sys
 import threading
 import time
+import traceback
 
 PASSPHRASE = "correct horse"            # these are from credentials.scm
 USER = "alice"
@@ -47,6 +48,8 @@ KEYS = {" ": "spc", "\n": "ret", "/": "slash", "-": "minus", ".": "dot",
 
 class Machine:
     """A QEMU virtual machine with a shell on its serial port."""
+
+    started = []
 
     def __init__(self, work, name, disks, code, variables, iso=None,
                  network=True):
@@ -75,6 +78,7 @@ class Machine:
             command += ["-drive", f"if=none,id=iso,media=cdrom,file={iso}",
                         "-device", "ide-cd,drive=iso,bootindex=0"]
         self.process = subprocess.Popen(command)
+        self.started.append(self)
         self.qmp = self.connect(qmp).makefile("rw")
         self.qmp.readline()
         self.control("qmp_capabilities")
@@ -165,6 +169,11 @@ class Machine:
         print(output[-3000:], flush=True)
         if match[1] != b"0":
             self.screenshot()
+            self.serial.sendall(b"zpool status; zfs list; ls -l /etc/zfs /dev/zfs; "
+                                b"grep -iE 'zfs|zpool|spl:' /var/log/messages | "
+                                b"tail -n 40; tail -n 60 /tmp/startx.log; echo end-$((40+2))\n")
+            print(self.read_until(rb"end-42", 60)[0].decode(errors="replace"),
+                  flush=True)
             raise RuntimeError(f"{command!r} failed")
         return output
 
@@ -317,7 +326,7 @@ def install_beside(*arguments):
     # Start the default desktop from a text console.
     system.press("ctrl", "alt", "f3")
     time.sleep(2)
-    for line in USER, PASSWORD, "startx":
+    for line in USER, PASSWORD, "startx >/tmp/startx.log 2>&1":
         system.type(f"{line}\n")
         time.sleep(4)
     time.sleep(20)
@@ -398,12 +407,22 @@ def netboot(iso, code, variables, work):
 def main(iso, code, variables, work, *names):
     scenarios = {"whole-disk": install_whole_disk, "beside": install_beside,
                  "offline": install_offline, "netboot": netboot}
+    failed = []
     for name in names:
         print(f"=== {name}", flush=True)
-        scenarios[name](iso, code, variables, f"{work}/{name}")
+        try:
+            scenarios[name](iso, code, variables, f"{work}/{name}")
+        except Exception:               # still try the others
+            traceback.print_exc()
+            failed.append(name)
+            for machine in Machine.started:
+                machine.process.kill()
+                machine.process.wait()
         for disk in os.listdir(f"{work}/{name}"):
             if disk.endswith(".qcow2"):
                 os.remove(f"{work}/{name}/{disk}")
+    if failed:
+        sys.exit(f"install-vm: failed: {', '.join(failed)}")
     print("install-vm: OK")
 
 

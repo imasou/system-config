@@ -277,13 +277,17 @@ Name=glasses~%Comment=Tiling window manager~%Exec=~a~%" program))))))))
                    (zpool #$(file-append zfs "/sbin/zpool"))
                    (zfs #$(file-append zfs "/sbin/zfs")))
                (system* modprobe "--" "zfs")
-               (setenv "PATH" (string-append #$(file-append zfs "/sbin") ":"
-                                             #$(file-append coreutils "/bin")))
                (for-each (lambda (pool)
                            (let ((script (string-append "/etc/zfs/create-"
                                                         pool)))
+                             ;; Shepherd's 'system*' does not pass on 'setenv'.
                              (when (and (file-exists? script)
                                         (zero? (system*
+                                                #$(file-append coreutils "/bin/env")
+                                                (string-append
+                                                 "PATH="
+                                                 #$(file-append zfs "/sbin") ":"
+                                                 #$(file-append coreutils "/bin"))
                                                 #$(file-append bash "/bin/bash")
                                                 script)))
                                (delete-file script))))

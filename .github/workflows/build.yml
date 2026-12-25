@@ -166,7 +166,15 @@ jobs:
         if: ${{ !endsWith(matrix.name, 'ISO') }}    # they ship without them
         run: cp examples/settings.scm examples/disks.scm .
       - name: Build
-        run: guix ${{ matrix.command }} --verbosity=1
+        # Guix's builder of the manual database sometimes crashes: try again if a
+        # builder was ended by a signal, but not if it reported an error.
+        run: |
+          set -o pipefail
+          log=$RUNNER_TEMP/build.log
+          guix ${{ matrix.command }} --verbosity=1 2>&1 | tee "$log" || {
+            grep -q 'failed due to signal' "$log"
+            guix ${{ matrix.command }} --verbosity=1
+          }
       - name: List the package versions
         id: versions
         if: matrix.name == 'system'
