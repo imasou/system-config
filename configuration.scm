@@ -11,7 +11,9 @@
 (use-modules (gnu)
              (gnu packages base)                ;coreutils
              (gnu packages bash)
+             (gnu packages admin)               ;tuigreet
              (gnu packages file-systems)        ;zfs
+             (gnu packages freedesktop)         ;elogind
              ((gnu packages linux) #:select (linux-libre-lts))
              (gnu services cups)
              (gnu services guix)                ;guix-home-service-type
@@ -22,6 +24,7 @@
              (gnu services sddm)
              (gnu services shepherd)
              (gnu services xorg)                ;startx-command-service-type
+             (gnu system shadow)                ;default-skeletons
              (nongnu packages linux)            ;kernels, linux-firmware
              (nongnu packages nvidia)           ;nvda
              (nongnu system linux-initrd)       ;microcode-initrd
@@ -183,14 +186,66 @@ Name=glasses~%Comment=Tiling window manager~%Exec=~a~%" program))))))))
 
 (define %login-screen (setting 'login-screen "none"))
 
+;; `startx', for the login screens that do not start X11 themselves.
+(define startx-service
+  (service startx-command-service-type
+           (if nvidia?
+               (xorg-configuration
+                 (inherit %xorg)
+                 (modules (cons nvda %default-xorg-modules)))
+               %xorg)))
+
+;; Start the X11 session given as arguments, from tuigreet.  The arguments of
+;; `startx' are for the X server, so pass the session on in a variable.
+(define x11-session
+  (program-file
+   "x11-session"
+   #~(begin
+       (setenv "X11_SESSION" (string-join (cdr (command-line))))
+       (setenv "XINITRC"
+               #$(mixed-text-file "xinitrc"
+                                  "exec " (xinitrc) " $X11_SESSION\n"))
+       (execl "/run/current-system/profile/bin/startx" "startx"))))
+
+(define tuigreet-command
+  (program-file
+   "tuigreet"
+   #~(let ((tuigreet #$(file-append tuigreet "/bin/tuigreet"))
+           (sessions "/run/current-system/profile/share/")
+           (loginctl #$(file-append elogind "/bin/loginctl")))
+       (execl tuigreet tuigreet
+              "--time" "--asterisks" "--remember" "--remember-user-session"
+              "--sessions" (string-append sessions "wayland-sessions")
+              "--xsessions" (string-append sessions "xsessions")
+              "--xsession-wrapper" #$x11-session
+              "--power-shutdown" (string-append loginctl " poweroff")
+              "--power-reboot" (string-append loginctl " reboot")
+              ;; Without a desktop, log in to a shell.
+              #$@(if (string=? "none" (setting 'desktop "none"))
+                     '("--cmd" "bash --login")
+                     '())))))
+
+(define tuigreet-services
+  (list startx-service
+        (service greetd-service-type
+                 (greetd-configuration
+                   (terminals
+                    (list (greetd-terminal-configuration
+                            (terminal-vt "7")
+                            (terminal-switch #t)
+                            (default-session-command tuigreet-command))))))
+        ;; Where it remembers the last user and session.
+        (simple-service 'tuigreet-cache activation-service-type
+                        #~(let ((greeter (getpwnam "greeter"))
+                                (directory "/var/cache/tuigreet"))
+                            (mkdir-p directory)
+                            (chown directory (passwd:uid greeter)
+                                   (passwd:gid greeter))))))
+
 (define login-screen-services
   (match %login-screen
-    ("none" (list (service startx-command-service-type
-                           (if nvidia?
-                               (xorg-configuration
-                                 (inherit %xorg)
-                                 (modules (cons nvda %default-xorg-modules)))
-                               %xorg))))
+    ("none" (list startx-service))
+    ("tuigreet" tuigreet-services)
     ("gdm" (list (service gdm-service-type
                           (gdm-configuration (xorg-configuration %xorg)))))
     ("sddm" (list (service sddm-service-type
@@ -201,7 +256,7 @@ Name=glasses~%Comment=Tiling window manager~%Exec=~a~%" program))))))))
 
 (define login-screen-service-type
   (match %login-screen
-    ("none" #f)
+    ((or "none" "tuigreet") #f)
     ("gdm" gdm-service-type)
     ("sddm" sddm-service-type)
     ("lightdm" lightdm-service-type)))
@@ -242,14 +297,33 @@ Name=glasses~%Comment=Tiling window manager~%Exec=~a~%" program))))))))
             '("steam" "mangohud" "gamemode" "wine64" "vulkan-tools")
             '()))))
 
-;; home.scm, for every user.  Applied at boot.
+;; home.scm, for every user until they run `guix home reconfigure'.  Applied at
+;; boot.
 (define home-services
   (let ((home (primitive-load (string-append (current-source-directory)
                                              "/home.scm"))))
+    (define (unless-own-home user)
+      ;; Do not replace the home environment that USER has made.
+      (file-union
+       "home"
+       `(("activate"
+          ,(program-file
+            "activate"
+            #~(unless (file-exists? #$(string-append
+                                       "/var/guix/profiles/per-user/" user
+                                       "/guix-home"))
+                (execl #$(file-append home "/activate") "activate")))))))
+
     (list (service guix-home-service-type
                    (map (lambda (user)
-                          (list (user-account-name user) home))
+                          (let ((name (user-account-name user)))
+                            (list name (unless-own-home name))))
                         %users)))))
+
+;; The first files in the home directory of a new user.
+(define %skeletons
+  `((".config/guix/home.scm" ,(local-file "user-home.scm"))
+    ,@(alist-delete "guix-home-config.scm" (default-skeletons))))
 
 ;; Where ZFS mounts the dataset for /home.  Created by install.sh.
 (define %home-dataset "/ssd/home")
@@ -435,6 +509,7 @@ done >&2
      %base-file-systems))
 
    (users (append %users %base-user-accounts))
+   (skeletons %skeletons)
 
    (packages (delete-duplicates
               (append (if zfs? (list zfs) '())

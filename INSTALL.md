@@ -40,7 +40,7 @@ download servers, and you have typed `erase`.
    | Users | One or more, with passwords. Administrators can use `sudo` |
    | Root password | Off by default, because administrators do not need it |
    | Desktop | The [glasses](https://github.com/imasou/glasses) window manager by default; or another one, a desktop environment, or none |
-   | Login screen | With `none`, log in as text and start the desktop by hand |
+   | Login screen | GDM, SDDM, LightDM or tuigreet, which runs in text mode. With `none`, log in as text and start the desktop by hand |
    | Kernel | Long-term support, newest, an older one, or only free software |
    | Graphics | Chosen from your hardware; change it if you like |
    | Audio | PipeWire, PulseAudio or none |
@@ -58,7 +58,9 @@ download servers, and you have typed `erase`.
 The configuration is in `/etc/system-config`, with your answers in
 `settings.scm`. To change the desktop, the features or the packages, edit that
 file and run
-`sudo guix system reconfigure /etc/system-config/configuration.scm`.
+`sudo guix system reconfigure /etc/system-config/configuration.scm`. Your own
+programs and settings belong in `~/.config/guix/home.scm`; see
+[Guix Home](README.md#guix-home).
 
 ## Without a network
 

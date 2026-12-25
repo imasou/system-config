@@ -5,7 +5,7 @@
  (locale . "en_US.utf8")
  (keyboard-layout "us")                 ;layout, and optionally a variant
  (desktop . "glasses")                  ;see %desktops in configuration.scm
- (login-screen . "lightdm")             ;"gdm", "sddm", "lightdm" or "none"
+ (login-screen . "lightdm")             ;or "gdm", "sddm", "tuigreet", "none"
  (kernel . "linux-lts")                 ;or "linux", "linux-6.12", "linux-libre-lts"
  (graphics . "nvidia")                  ;"nvidia", "nvidia-open" or "mesa"
  (audio . "pipewire")                   ;"pipewire", "pulseaudio" or "none"

@@ -4,7 +4,7 @@
  (locale . "de_DE.utf8")
  (keyboard-layout "us" "altgr-intl")
  (desktop . "xfce")
- (login-screen . "lightdm")
+ (login-screen . "tuigreet")
  (kernel . "linux")
  (graphics . "mesa")
  (audio . "pipewire")

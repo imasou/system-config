@@ -249,6 +249,33 @@ def check_system(system, network=True):
     system.run("herd status")
 
 
+def check_tuigreet(system):
+    """Log in with tuigreet, and wait for the only desktop, Xfce."""
+    system.press("ctrl", "alt", "f7")
+    time.sleep(3)
+    system.screenshot()
+    for line in USER, PASSWORD:
+        system.type(f"{line}\n")
+        time.sleep(4)
+    try:
+        system.run(f"for i in $(seq 60); do pgrep -u {USER} -f xfce4-session && "
+                   f"pgrep -u {USER} xfce4-panel && break; sleep 2; done; "
+                   f"pgrep -u {USER} xfce4-panel", 180)
+        time.sleep(5)
+    finally:
+        system.screenshot()
+    system.run(f"test -S /run/user/$(id -u {USER})/pipewire-0")
+
+
+def check_own_home(system):
+    """Have the user change their own home environment."""
+    home = f"/home/{USER}/.config/guix/home.scm"
+    system.run(f"test $(stat -c %U {home}) = {USER}")
+    system.run(f"sed -i 's/;; \"git\"/\"tree\"/' {home} && grep '^ *\"tree\"' {home}")
+    system.run(f"su - {USER} -c 'guix home reconfigure {home}' 2>&1 | tail -n 30; "
+               "test ${PIPESTATUS[0]} = 0", 1800)
+
+
 def install_whole_disk(*arguments):
     """Encrypted, with ZFS, on empty disks, with a power cut."""
     scenario = Scenario(*arguments, ("80G", "10G", "10G"))
@@ -288,6 +315,11 @@ def install_whole_disk(*arguments):
         check_system(system)
         if name == "first-boot":
             system.run(f"echo kept > /home/{USER}/file; echo kept > /storage/file")
+            check_tuigreet(system)
+            check_own_home(system)
+        # The system must not replace it at the next start.
+        system.run(f"test -x /home/{USER}/.guix-home/profile/bin/tree")
+        system.run("test ! -e /home/bob/.guix-home/profile/bin/tree")
         system.run(f"grep kept /home/{USER}/file /storage/file")
         system.restart()
 

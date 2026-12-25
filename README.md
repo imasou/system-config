@@ -22,7 +22,8 @@ GNU Guix System and Guix Home configuration for a gaming desktop.
 | `channels.scm` | Channels: official Guix, nonguix, and one with glasses and stream, pinned |
 | `configuration.scm` | Operating system: disks, ZFS, NVIDIA, programs, services |
 | `settings.scm`, `disks.scm` | Settings of one machine, written by the installer; see `examples/` |
-| `home.scm` | PipeWire and `~/.xinitrc` of every user |
+| `home.scm` | PipeWire and `~/.xinitrc` of every user, until they have their own Guix Home |
+| `user-home.scm` | Template of `~/.config/guix/home.scm`, for new users |
 | `install.sh` | Installer, started by the live ISO |
 | `installer/` | Its menu and the lists that the menu offers |
 | `live.scm` | Live installer ISO with the pinned Guix and this repository built in |
@@ -74,12 +75,29 @@ Existing system, from `/etc/system-config`:
 sudo guix system reconfigure configuration.scm
 ```
 
-This also applies `home.scm` to every user. A new system uses the Guix it was installed with, so this needs no `guix pull`.
+A new system uses the Guix it was installed with, so this needs no `guix pull`.
 On another Guix machine, run `guix pull -C channels.scm` first, and copy the
 files in `examples/` to this directory and edit them.
 
 The desktops are listed in `configuration.scm`; to add a window manager, add its
 packages there and in `installer/menu.scm`, and its start command in `home.scm`.
+
+### Guix Home
+
+Every new user has a file `~/.config/guix/home.scm` for their own programs,
+settings and services. Edit it and apply it, without `sudo`:
+
+```bash
+guix home reconfigure ~/.config/guix/home.scm
+```
+
+It builds on `home.scm` in `/etc/system-config`, which the system applies to all
+users who have not done this yet. Users from before this file was added can copy
+the template:
+
+```bash
+install -D -m 644 /etc/system-config/user-home.scm ~/.config/guix/home.scm
+```
 
 ### Updating
 

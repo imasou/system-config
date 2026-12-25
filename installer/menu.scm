@@ -122,7 +122,8 @@
   '(("none" . "log in as text, then start the desktop by hand")
     ("gdm" . "from GNOME")
     ("sddm" . "from KDE Plasma")
-    ("lightdm" . "light, for any desktop")))
+    ("lightdm" . "light, for any desktop")
+    ("tuigreet" . "greetd, in text mode, for any desktop")))
 
 ;; ZFS and the NVIDIA driver must support them: see problems.
 (define %kernels

@@ -149,7 +149,8 @@
 
 (define-values (%items %provided %references)
   (with-store store
-    (offline-closure store (map repository-file '("configuration.scm" "home.scm"))
+    (offline-closure store (map repository-file '("configuration.scm" "home.scm"
+                                             "user-home.scm"))
                      %samples)))
 
 ;; Files that the user must provide, as lines of "SHA256 URL".
