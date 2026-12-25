@@ -125,11 +125,18 @@
     ("lightdm" . "light, for any desktop")))
 
 ;; ZFS and the NVIDIA driver must support them: see problems.
+;; There are no prebuilt packages of %compiled-kernels, so the offline ISO lacks
+;; them.
+(define %compiled-kernels
+  '(("linux-cachyos" . "tuned for speed; compiled here, takes hours")
+    ("linux-hardened" . "harder to attack; compiled here, takes hours")))
+
 (define %kernels
-  '(("linux-lts" . "long-term support, recommended")
+  `(("linux-lts" . "long-term support, recommended")
     ("linux" . "newest, for new hardware")
     ("linux-6.12" . "older long-term support")
-    ("linux-libre-lts" . "only free software; no NVIDIA driver, less Wi-Fi")))
+    ("linux-libre-lts" . "only free software; no NVIDIA driver, less Wi-Fi")
+    ,@(if offline? '() %compiled-kernels)))
 
 (define %encryptions
   '(("standard" . "AES-256; the passphrase also opens the ZFS pools")

@@ -134,7 +134,8 @@
                       ,@(if (string=? "linux-libre-lts" kernel)
                             '((graphics . "mesa"))
                             '())))
-                  (choices '%kernels))
+                  (lset-difference string=? (choices '%kernels)
+                                   (choices '%compiled-kernels)))
            ,@(map (lambda (desktop index)
                     `((desktop . ,desktop)
                       ,@(map (match-lambda

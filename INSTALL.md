@@ -41,7 +41,7 @@ download servers, and you have typed `erase`.
    | Root password | Off by default, because administrators do not need it |
    | Desktop | The [glasses](https://github.com/imasou/glasses) window manager by default; or another one, a desktop environment, or none |
    | Login screen | With `none`, log in as text and start the desktop by hand |
-   | Kernel | Long-term support, newest, an older one, or only free software |
+   | Kernel | Long-term support, newest, an older one, only free software, tuned for speed (CachyOS), or [hardened](README.md#kernels). The last two are compiled on your computer, which takes hours, and are not on the offline ISO |
    | Graphics | Chosen from your hardware; change it if you like |
    | Audio | PipeWire, PulseAudio or none |
    | Features | Gaming programs, fonts, firewall, compressed swap, Bluetooth, printing and so on |

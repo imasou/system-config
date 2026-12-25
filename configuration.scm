@@ -21,7 +21,9 @@
              (gnu services pm)                  ;power-profiles-daemon
              (gnu services sddm)
              (gnu services shepherd)
+             (gnu services sysctl)
              (gnu services xorg)                ;startx-command-service-type
+             ((imasou packages linux) #:select (linux-cachyos linux-hardened))
              (nongnu packages linux)            ;kernels, linux-firmware
              (nongnu packages nvidia)           ;nvda
              (nongnu system linux-initrd)       ;microcode-initrd
@@ -70,6 +72,8 @@
     ("linux-lts" linux-lts)
     ("linux" linux)
     ("linux-6.12" linux-6.12)
+    ("linux-cachyos" linux-cachyos)
+    ("linux-hardened" linux-hardened)
     ("linux-libre-lts" linux-libre-lts)))
 
 (define (feature? name)
@@ -224,6 +228,13 @@ Name=glasses~%Comment=Tiling window manager~%Exec=~a~%" program))))))))
                         (size "8G")
                         (compression-algorithm 'zstd)
                         (priority 100))))
+       '())
+   ;; Steam's containers need user namespaces, which linux-hardened leaves to
+   ;; root by default.
+   (if (and (feature? "gaming")
+            (string=? "linux-hardened" (setting 'kernel "linux-lts")))
+       (list (simple-service 'user-namespaces sysctl-service-type
+                             '(("kernel.unprivileged_userns_clone" . "1"))))
        '())
    (if (feature? "ssh")
        (list (service openssh-service-type

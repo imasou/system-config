@@ -57,11 +57,33 @@ it or the system disk, nobody can open the pools.
 
 Besides official Guix, there are two channels.
 [nonguix](https://gitlab.com/nonguix/nonguix) has the NVIDIA driver, Steam, the
-kernels and firmware. [guix-channel](https://github.com/imasou/guix-channel) has
-the default window manager, [glasses](https://github.com/imasou/glasses), and its
-compositor, [stream](https://github.com/imasou/stream), which are built on your
-computer. `guix pull` checks the signatures of Guix and nonguix. The other channel
-has none, so it warns about that; the pinned commit fixes its content.
+other kernels and firmware. [guix-channel](https://github.com/imasou/guix-channel)
+has packages that are built on your computer: the default window manager,
+[glasses](https://github.com/imasou/glasses), its compositor,
+[stream](https://github.com/imasou/stream), and the CachyOS and hardened kernels.
+`guix pull` checks the signatures of Guix and nonguix. The other channel has none,
+so it warns about that; the pinned commit fixes its content.
+
+## Kernels
+
+Set `kernel` in `settings.scm` to one of these:
+
+| Kernel | Description |
+|--------|-------------|
+| `linux-lts` | Long-term support, the default |
+| `linux` | Newest |
+| `linux-6.12` | Older long-term support |
+| `linux-libre-lts` | Only free software; does not work with the NVIDIA driver |
+| `linux-cachyos` | Long-term support, with the patches and settings of [CachyOS](https://github.com/CachyOS/linux-cachyos) for speed |
+| `linux-hardened` | Long-term support, with the [linux-hardened](https://github.com/anthraxx/linux-hardened) patch against attacks |
+
+Nobody offers prebuilt packages of the last two, so your computer compiles them,
+at the first installation and at each kernel update. This takes hours.
+
+With `linux-hardened`, only root can create user namespaces. Programs with their
+own sandbox, such as Chromium and Flatpak, need them, and so does
+`guix shell --container`. The `gaming` feature allows them for all users, because
+Steam needs them.
 
 ## Usage
 
