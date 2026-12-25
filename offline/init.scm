@@ -19,6 +19,14 @@
 
 (define %references "/etc/system-config-offline/references")
 
+;; Guix has no public procedure for this, and its compiled modules lack the
+;; private ones.  So load the source code of the module over the compiled one.
+(save-module-excursion
+ (lambda ()
+   (primitive-load (search-path %load-path "guix/scripts/system.scm"))))
+(define perform-action
+  (module-ref (resolve-module '(guix scripts system)) 'perform-action))
+
 (define (initialize configuration target)
   (with-store store
     (set-build-options store
@@ -33,7 +41,7 @@
                                   (call-with-input-file %references read)))
     (with-status-verbosity 1
       (run-with-store store
-        ((@@ (guix scripts system) perform-action)
+        (perform-action
          'init
          ;; Of the image, `init' only uses the operating system.
          (image-with-os efi-disk-image
