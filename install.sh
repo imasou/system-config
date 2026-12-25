@@ -296,6 +296,7 @@ release_disks() {
 # next attempt continues where this one stopped.
 install_system() { # target
   local rw=$1/tmp/guix-inst db=/var/guix/db live attempt
+  mkdir -p "$1/tmp"
   chmod 1777 "$1/tmp"
 
   herd stop guix-daemon

@@ -232,11 +232,12 @@ def install_whole_disk(*arguments):
     live = scenario.boot_live("live")
     live.run(f"{INSTALL} --dry-run {options('answers')} 2>&1", 1200)
     live.run("test -z \"$(lsblk -nro FSTYPE /dev/vda | tr -d '[:space:]')\"")
-    live.run(f"({INSTALL} {options('answers')} > /root/install.log 2>&1 &)")
+    live.run(f"(({INSTALL} {options('answers')} > /root/install.log 2>&1; "
+             "touch /root/ended) &)")
     # Cut the power once some downloads are finished.
     live.run("until test $(ls /mnt/tmp/guix-inst/store 2>/dev/null | wc -l) "
-             "-gt 300; do sleep 5; pgrep -f install.sh >/dev/null || break; "
-             "done; tail -n 20 /root/install.log; pgrep -f install.sh; sync",
+             "-gt 300 -o -e /root/ended; do sleep 5; done; "
+             "tail -n 20 /root/install.log; sync; test ! -e /root/ended",
              3600)
     live.process.kill()
     live.process.wait()
