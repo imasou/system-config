@@ -237,7 +237,7 @@ def install_whole_disk(*arguments):
     # Cut the power once some downloads are finished.
     live.run("until test $(ls /mnt/tmp/guix-inst/store 2>/dev/null | wc -l) "
              "-gt 300 -o -e /root/ended; do sleep 5; done; "
-             "tail -n 20 /root/install.log; sync; test ! -e /root/ended",
+             "tail -n 20 /root/install.log; test ! -e /root/ended",
              3600)
     live.process.kill()
     live.process.wait()

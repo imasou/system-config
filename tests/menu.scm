@@ -98,6 +98,19 @@
               (answer! 'partitions (partitions 1 2 3))
               (answer! 'storage-disks '("/dev/vdd"))
               (pair? (problems))))
+(for-each
+ (lambda (name)
+   (test-assert (format #f "user name ~a is refused" name)
+     (not (valid-user-name? name)))
+   (test-assert (format #f "host name ~a is refused" name)
+     (not (valid-host-name? name))))
+ '("jos\xe9;" "b\xfc;ro" "a b" ""))
+(test-assert "a full name can have accents" (valid-comment? "Jos\xe9; M\xfc;ller"))
+(test-assert "a full name has no colon" (not (valid-comment? "a:b")))
+(test-equal "graphics drivers"
+  '("mesa" "nvidia" "nvidia-open" "nvidia-open")
+  (map graphics-for-nvidia-ids
+       '(() ("0x2684") ("0x2b85") ("0x1f08" "0x2f04"))))
 (test-equal "no encryption needs no passphrase" '()
   (with-state (answer! 'encryption? #f) (credential! 'disk-passphrase #f)
               (problems)))

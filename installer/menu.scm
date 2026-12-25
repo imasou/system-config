@@ -153,10 +153,11 @@
 ;;; Checks, shared by the menu and the files.
 ;;;
 
-;; Only for names in ASCII.  Ranges such as [a-z] depend on the language, so the
-;; characters are checked as well.
 (define (matches? pattern value)
-  (and (string? value) (regexp-match? (string-match pattern value))))
+  ;; In some languages, ranges such as [a-z] contain accented letters.
+  (and (string? value)
+       (string-every char-set:ascii value)
+       (regexp-match? (string-match pattern value))))
 
 (define (valid-host-name? name)
   (matches? "^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$" name))
@@ -173,7 +174,8 @@
 
 (define (valid-comment? comment)
   ;; The fields of /etc/passwd are separated by colons.
-  (matches? "^[^:[:cntrl:]]*$" comment))
+  (and (string? comment)
+       (not (string-index comment (char-set-adjoin char-set:iso-control #\:)))))
 
 (define (valid-passphrase? passphrase)
   ;; GRUB reads the passphrase with the US layout.
@@ -230,6 +232,8 @@
     ((or (< (length storage) 2)
          (assoc (answer 'storage-layout) (storage-layouts (length storage))))
      "Choose how to combine the storage disks.")
+    ((integer? (answer 'root-size))
+     "The size of the system partition is not a whole number.")
     ((assoc (answer 'root-type) %root-types)
      "The file system of the system is not known.")
     ((assoc (answer 'home) %homes) "The place for /home is not known.")
@@ -988,14 +992,26 @@ German in Germany.  Press the first letter to jump."
          (string-trim-both (call-with-input-file file get-string-all)))
         ""))
   (define directory "/sys/bus/pci/devices")
-  (if (any (lambda (device)
-             (let ((path (string-append directory "/" device)))
-               (and (string=? "0x10de" (contents (string-append path "/vendor")))
-                    (string-prefix? "0x03"        ;display controller
-                                    (contents (string-append path "/class"))))))
-           (or (scandir directory (negate (cut string-prefix? "." <>))) '()))
-      "nvidia"
-      "mesa"))
+  (define ids                           ;of NVIDIA display controllers
+    (filter-map
+     (lambda (device)
+       (let ((path (string-append directory "/" device)))
+         (and (string=? "0x10de" (contents (string-append path "/vendor")))
+              (string-prefix? "0x03" (contents (string-append path "/class")))
+              (contents (string-append path "/device")))))
+     (or (scandir directory (negate (cut string-prefix? "." <>))) '())))
+  (graphics-for-nvidia-ids ids))
+
+(define (graphics-for-nvidia-ids ids)
+  (cond ((null? ids) "mesa")
+        ;; GeForce RTX 50 and newer only work with the open kernel module.
+        ((any (lambda (id)
+                (and=> (string->number (string-drop id (min 2 (string-length id)))
+                                       16)
+                       (cut >= <> #x2b00)))
+              ids)
+         "nvidia-open")
+        (else "nvidia")))
 
 (define (configure-desktop)
   (match (choose "Desktop" "Desktop environment or window manager:" %desktops
@@ -1192,7 +1208,8 @@ has the stick")
                             (path (answer 'system-disk)))
                         (answer 'root-size))
                 (format port "ESP=~a~%ROOT=~a~%HOME_PARTITION=~a~%"
-                        (partition 'esp) (partition 'root) (partition 'home))
+                        (partition 'esp) (partition 'root)
+                        (if (string=? "zfs" (answer 'home)) (partition 'home) ""))
                 (format port "ROOT_TYPE=~a~%HOME_ON=~a~%ENCRYPT=~a~%"
                         (answer 'root-type) (answer 'home)
                         (if (answer 'encryption?) "yes" ""))

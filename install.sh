@@ -88,7 +88,12 @@ check_configuration() {
   step "Checking the configuration (takes a few minutes)"
   cp -R --no-preserve=mode "$REPO" "$1/check"   # the store copy is read-only
   cp "$1/settings.scm" "$1/check/settings.scm"
-  cp "$1/check/examples/disks.scm" "$1/check/disks.scm"
+  (
+    # shellcheck source=/dev/null
+    source "$1/plan.sh"
+    write_disks "$1/check/disks.scm" 12345678-1234-1234-1234-123456789abc \
+      12345678-1234-1234-1234-123456789abd ABCD-1234
+  )
   if ! guix system build --dry-run --no-grafts "$1/check/configuration.scm" \
     > "$1/check.log" 2>&1; then
     tail -n 30 "$1/check.log" >&2
@@ -98,6 +103,20 @@ check_configuration() {
 }
 
 # --- Disks -------------------------------------------------------------------
+
+# Write disks.scm for the variables of plan.sh.
+write_disks() { # file luks-uuid root-uuid esp-uuid
+  cat > "$1" <<EOF
+;; Written by install.sh, read by configuration.scm.
+((luks . $([[ -z $ENCRYPT ]] && echo '#f' || echo "\"$2\""))
+ (root . "$3")
+ (root-type . "$ROOT_TYPE")
+ (esp . "$4")
+ (home-pool? . $([[ $HOME_ON == zfs ]] && echo '#t' || echo '#f'))
+ (storage-pool? . $( ((${#STORAGE_DISKS[@]} > 0)) && echo '#t' || echo '#f'))
+ (removable? . $([[ -n $SYSTEM_DISK ]] && echo '#t' || echo '#f')))
+EOF
+}
 
 # Have the new system create a pool when it starts: see configuration.scm.  The
 # live ISO has no ZFS, because it is disputed whether a kernel with the ZFS module
@@ -121,10 +140,11 @@ for device in ${devices[*]}; do
 done
 # These disks were empty: a pool on them is from an earlier try.
 zpool import -f -N ${devices[*]/#/-d } $name 2>/dev/null ||
-zpool create -f -o ashift=12 -o autotrim=on $encryption \\
-  -O compression=zstd -O atime=off -O xattr=sa -O acltype=posixacl \\
-  -O mountpoint=$mountpoint $name $*
+zpool create -f -m none -o ashift=12 -o autotrim=on $encryption \\
+  -O compression=zstd -O atime=off -O xattr=sa -O acltype=posixacl $name $*
 zfs load-key -r $name 2>/dev/null || true
+# Not when creating the pool, which fails if files of an earlier start are there.
+zfs set mountpoint=$mountpoint $name
 zfs mount -a
 chown $owner $mountpoint
 EOF
@@ -168,7 +188,7 @@ partition_system_disk() {
 
 # Set up the disks in plan.sh, erasing what it names, and mount them on $MNT.
 prepare_disks() { # directory with the answers
-  local work=$1 disk device removable='#f' owner=0 vdevs=()
+  local work=$1 disk device luks='' root esp owner=0 vdevs=()
   local SYSTEM_DISK ROOT_GIB ESP ROOT HOME_PARTITION ROOT_TYPE HOME_ON ENCRYPT
   local STORAGE_DISKS STORAGE_LAYOUT
   # shellcheck source=/dev/null
@@ -182,7 +202,6 @@ prepare_disks() { # directory with the answers
   done
   if [[ -n $SYSTEM_DISK ]]; then
     partition_system_disk
-    removable='#t'
   else
     name_partition "$ROOT" "$UNFINISHED"
   fi
@@ -235,16 +254,10 @@ prepare_disks() { # directory with the answers
   # Keep a configured copy on the new system for later changes.
   cp -R --no-preserve=mode "$REPO" "$MNT/etc/system-config"
   cp "$work/settings.scm" "$MNT/etc/system-config/settings.scm"
-  cat > "$MNT/etc/system-config/disks.scm" <<EOF
-;; Written by install.sh, read by configuration.scm.
-((luks . $([[ -z $ENCRYPT ]] && echo '#f' || echo "\"$(cryptsetup luksUUID "$ROOT")\""))
- (root . "$(blkid -s UUID -o value "$device")")
- (root-type . "$ROOT_TYPE")
- (esp . "$(blkid -s UUID -o value "$ESP")")
- (home-pool? . $([[ $HOME_ON == zfs ]] && echo '#t' || echo '#f'))
- (storage-pool? . $( ((${#STORAGE_DISKS[@]} > 0)) && echo '#t' || echo '#f'))
- (removable? . $removable))
-EOF
+  [[ -z $ENCRYPT ]] || luks=$(cryptsetup luksUUID "$ROOT")
+  root=$(blkid -s UUID -o value "$device")
+  esp=$(blkid -s UUID -o value "$ESP")
+  write_disks "$MNT/etc/system-config/disks.scm" "$luks" "$root" "$esp"
 
   # The first boot takes over the passwords in this file.
   install -m 600 "$work/shadow" "$MNT/etc/shadow"
@@ -263,9 +276,10 @@ unfinished_partition() {
 # Mount the disks of an interrupted installation again.
 reopen_disks() {
   local device passphrase esp
-  ! mountpoint -q "$MNT" || return 0            # they are still mounted
   device=$(unfinished_partition)
   [[ -n $device ]] || die "found no interrupted installation"
+  # After a failed attempt, they can still be mounted.
+  release_disks || die "$MNT is in use; restart and try again"
   if cryptsetup isLuks "$device"; then
     if [[ ! -e /dev/mapper/$MAPPED ]]; then
       read -rsp "Disk passphrase: " passphrase; echo
@@ -275,16 +289,18 @@ reopen_disks() {
     device=/dev/mapper/$MAPPED
   fi
   mount "$device" "$MNT"
-  [[ -e $MNT/etc/shadow && -e $MNT/etc/system-config/disks.scm ]] \
-    || die "that installation stopped while preparing the disks; start again without --resume"
+  if [[ ! -e $MNT/etc/shadow || ! -e $MNT/etc/system-config/disks.scm ]]; then
+    release_disks || true
+    die "that installation stopped while preparing the disks; start again without --resume"
+  fi
   esp=$(sed -n 's/^ *(*(esp \. "\(.*\)").*/\1/p' "$MNT/etc/system-config/disks.scm")
   mount "/dev/disk/by-uuid/$esp" "$MNT/efi"
 }
 
 release_disks() {
   sync
-  umount -R "$MNT" \
-    && { [[ ! -e /dev/mapper/$MAPPED ]] || cryptsetup close "$MAPPED"; }
+  ! mountpoint -q "$MNT" || umount -R "$MNT" || return 1
+  [[ ! -e /dev/mapper/$MAPPED ]] || cryptsetup close "$MAPPED"
 }
 
 # --- System ------------------------------------------------------------------
@@ -295,7 +311,7 @@ release_disks() {
 # busy.  The store and database stay on the target after a failure, so that the
 # next attempt continues where this one stopped.
 install_system() { # target
-  local rw=$1/tmp/guix-inst db=/var/guix/db live attempt
+  local rw=$1/tmp/guix-inst db=/var/guix/db live boot attempt
   mkdir -p "$1/tmp"
   chmod 1777 "$1/tmp"
 
@@ -321,6 +337,14 @@ install_system() { # target
   herd start guix-daemon $$             # join this mount namespace
 
   export XDG_CACHE_HOME=$rw/cache
+  # Guix does not wait until its files are on the disk.  After a power cut, some
+  # that it believes complete can be empty.
+  boot=$(cat /proc/sys/kernel/random/boot_id)
+  if [[ -e $rw/boot && $(cat "$rw/boot") != "$boot" ]]; then
+    echo "Checking the downloaded files (takes a few minutes)"
+    guix gc --verify=contents,repair || true
+  fi
+  echo "$boot" > "$rw/boot"
   # The servers sometimes drop the connection: try again.
   for attempt in 1 2 3 4; do
     ! guix system init "$1/etc/system-config/configuration.scm" "$1" || return 0

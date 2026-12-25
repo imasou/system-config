@@ -280,6 +280,7 @@ Name=glasses~%Comment=Tiling window manager~%Exec=~a~%" program))))))))
                (system* zpool "import" "-a" "-N")
                (system* zfs "load-key" "-a")
                (system* zfs "mount" "-a")
+               ;; Without its pool, /home is on the system disk.
                #$@(if home-pool?
                       #~((mkdir-p #$%home-dataset))
                       #~())
@@ -288,6 +289,18 @@ Name=glasses~%Comment=Tiling window manager~%Exec=~a~%" program))))))))
        #~(lambda _
            (system* #$(file-append zfs "/sbin/zpool") "export" "-a")
            #f))))))
+
+;; Tell users who log in as text when a pool could not be created.
+(define zfs-warning-service
+  (simple-service 'zfs-warning etc-profile-d-service-type
+                  (list (plain-file "zfs-warning.sh" "\
+for script in /etc/zfs/create-*; do
+  if [ -e \"$script\" ]; then
+    echo \"Warning: the ZFS pool '${script#/etc/zfs/create-}' could not be created.\"
+    echo 'The next start tries again.  Until then, its files are on the system disk.'
+  fi
+done >&2
+"))))
 
 ;; Every hour, take a snapshot of /home and delete those older than a week.
 (define snapshot-service
@@ -413,7 +426,7 @@ Name=glasses~%Comment=Tiling window manager~%Exec=~a~%" program))))))))
               eq?))
 
    (services
-    (append (if zfs? (list zfs-service) '())
+    (append (if zfs? (list zfs-service zfs-warning-service) '())
             (if (and home-pool? (feature? "snapshots"))
                 (list snapshot-service)
                 '())
