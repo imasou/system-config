@@ -15,8 +15,6 @@
   #:use-module (gnu packages pkg-config)
   #:use-module (gnu packages python)
   #:use-module (gnu packages tls)                 ;openssl
-  #:use-module (gnu services)
-  #:use-module (gnu services shepherd)
   #:use-module (gnu system linux-initrd)
   #:use-module (gnu system mapped-devices)
   #:use-module (guix build-system gnu)
@@ -29,7 +27,6 @@
   #:export (zfs-tools/static
             zfs-root-initrd
             boot-partition-bootloader
-            zfs-datasets-service
             zfs-root-operating-system))
 
 
@@ -194,8 +191,7 @@ system used it last, add 'zfs.force' to the kernel arguments once.~%" pool)
              #t))))
 
 (define zfs-root-mapping
-  ;; Mapped devices are what the initrd opens before it mounts the root, after
-  ;; those that DATASET may be on, such as LUKS partitions.
+  ;; Mapped devices are what the initrd opens before it mounts the root.
   (mapped-device-kind
     (open import-pool)
     (modules '((ice-9 match)
@@ -375,29 +371,33 @@ to, and deletes those of deleted systems."
     (configuration-file-generator
      (lambda (config entries . rest)
        (boot-partition-configuration
-        (apply (bootloader-configuration-file-generator base) config entries
-               ;; GRUB need not open the encrypted partitions of the root.
-               (strip-keyword-arguments '(#:store-crypto-devices) rest)))))))
+        (apply (bootloader-configuration-file-generator base)
+               config entries rest))))))
 
 
 ;;;
 ;;; Operating system.
 ;;;
 
-(define zfs-datasets-service
-  (simple-service
-   'zfs-datasets shepherd-root-service-type
-   (list (shepherd-service
-           (documentation "Mount the ZFS datasets that have a mount point.")
-           (provision '(zfs-datasets))
-           (requirement '(root-file-system udev))
-           (start #~(lambda _
-                      (zero? (system* #$(file-append zfs "/sbin/zfs")
-                                      "mount" "-a"))))
-           (stop #~(lambda _
-                     (system* #$(file-append zfs "/sbin/zfs") "unmount" "-a")
-                     #f))
-           (respawn? #f)))))
+;; Mounts the datasets that have a mount point.  Guix creates the home directories
+;; after mounting its file systems, but it does not wait for those that need a
+;; Shepherd service.  It does wait for mapped devices that they are on, so this is
+;; one, although nothing is mapped.
+(define zfs-datasets
+  (mapped-device
+    (source "zfs")
+    (targets '("zfs-datasets"))
+    (type (mapped-device-kind
+            (open (lambda _
+                    #~(begin
+                        ;; Start the system even if one cannot be mounted.
+                        (system* #$(file-append zfs "/sbin/zfs") "mount" "-a")
+                        #t)))
+            (close (lambda _
+                     #~(begin
+                         (system* #$(file-append zfs "/sbin/zfs")
+                                  "unmount" "-a")
+                         #t)))))))
 
 (define* (zfs-root-operating-system os dataset #:key boot)
   "Return a version of OS with its root on DATASET, a ZFS dataset with
@@ -434,11 +434,10 @@ must use GRUB for UEFI.  Datasets with another mount point are mounted as well."
               (type "vfat")
               (flags '(no-suid no-dev no-exec))
               (options "umask=0077")
-              ;; Guix waits for this file system before it creates the home
-              ;; directories, and this way also for /home.
-              (shepherd-requirements '(zfs-datasets)))
+              ;; Not its device, but this makes Guix wait for the datasets.
+              (dependencies (list zfs-datasets)))
             (remove (lambda (fs)
                       (member (file-system-mount-point fs) '("/" "/boot")))
                     (operating-system-file-systems os))))
-    (services (cons zfs-datasets-service
-                    (operating-system-user-services os)))))
+    (mapped-devices
+     (cons zfs-datasets (operating-system-mapped-devices os)))))
