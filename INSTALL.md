@@ -10,7 +10,7 @@ download servers, and you have typed `erase`.
    |-----|---------|-------|
    | `live.iso` | Wired or Wi-Fi | The regular installer |
    | `netboot.iso` | Wired, or a phone that shares its connection over USB | Small. Loads `live.iso` into memory at every start, so it needs about 8 GB of memory |
-   | `offline.iso` | None | Has no gaming programs, extra packages or NVIDIA driver; see [below](#without-a-network) |
+   | `offline.iso` | None | Needs a USB stick of 16 GB. Has no gaming programs, extra packages or NVIDIA driver; see [below](#without-a-network) |
 
    On GitHub, open Actions > Build > Run workflow, and download one from the
    finished run. Or build it on a Guix machine:

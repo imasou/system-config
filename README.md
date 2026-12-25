@@ -101,8 +101,9 @@ with an error such as 504, run it again later; the system keeps working.
 GitHub Actions builds the system, the home environment and the live ISO on
 pushes to `main` and on pull requests, with the settings in `examples/`. The
 live ISO is skipped unless `live.scm`, `netboot.scm`, `netboot/`,
-`installer/data.scm`, `channels.scm` or `.github/` changed; start the workflow by hand to build it anyway. The
-summary on the page of each run shows the results, downloads and versions.
+`installer/data.scm`, `channels.scm` or `.github/` changed; start the workflow by
+hand to build it anyway. The summary on the page of each run shows the results,
+downloads and versions.
 
 When started by hand, the workflow also builds the netboot and offline ISOs, and
 saves all three on the run page for 3 days. With `release`, it publishes them,
