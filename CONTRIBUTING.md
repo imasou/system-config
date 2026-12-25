@@ -1,11 +1,11 @@
 # Contributing
 
 1. Fork the repository and create a branch.
-2. Change `configuration.scm`, `home.scm` or `channels.scm`.
+2. Make your change; see the files in [README.md](README.md#in-this-repository).
 3. Check that it builds, without changing your system:
    ```bash
-   guix system build configuration.scm
-   guix home build home.scm
+   guix system build -L modules examples/config.scm
+   guix home build -L modules tests/home.scm
    ```
 4. Open a pull request that describes the change and how you tested it.
 

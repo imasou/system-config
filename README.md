@@ -1,8 +1,8 @@
-# system-config
+# Praxis
 
 [![Build](https://github.com/imasou/system-config/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/imasou/system-config/actions/workflows/build.yml)
 
-GNU Guix System and Guix Home configuration for a gaming desktop.
+A desktop system built on GNU Guix, with a guided installer.
 
 - **Encrypted disks, one passphrase**: ext4 for the system, ZFS for `/home` and
   any extra disks
@@ -11,26 +11,107 @@ GNU Guix System and Guix Home configuration for a gaming desktop.
 - **NVIDIA proprietary driver** via the [nonguix](https://gitlab.com/nonguix/nonguix) channel, or Mesa for other hardware
 - **Gaming**: Steam, Wine, MangoHud, GameMode, Vulkan
 
-> **Status: installs in a virtual machine, not on real hardware yet.** NVIDIA,
-> `startx`, Steam and Wi-Fi are untested. The installer erases the disks you
-> choose, so back up their contents first.
+> **Status: early.** It installs in virtual machines and on a laptop with Mesa. The
+> NVIDIA driver and Steam are untested on real hardware. The installer erases the
+> disks you choose, so back up their contents first.
 
-## Files
+## On an installed system
+
+Nothing of this repository is copied to the system. It is a Guix channel, a source
+of packages and system parts that Guix itself manages. The system has these files:
 
 | File | Purpose |
 |------|---------|
-| `channels.scm` | Channels: official Guix, nonguix, and one with glasses and stream, pinned |
-| `configuration.scm` | Operating system: disks, ZFS, NVIDIA, programs, services |
-| `settings.scm`, `disks.scm` | Settings of one machine, written by the installer; see `examples/` |
-| `home.scm` | PipeWire and `~/.xinitrc` of every user |
-| `install.sh` | Installer, started by the live ISO |
-| `installer/` | Its menu and the lists that the menu offers |
-| `live.scm` | Live installer ISO with the pinned Guix and this repository built in |
-| `netboot.scm`, `netboot/` | Small ISO that loads the live ISO over the network |
-| `offline.scm`, `offline/` | Live ISO that installs without a network |
-| `deploy.scm` | Optional `guix deploy` to a remote machine |
-| `.github/` | Workflow that builds the configurations on GitHub Actions |
-| `tests/` | Checks of the installer, including an install in a virtual machine |
+| `/etc/config.scm` | The system: settings from the installer, and partitions |
+| `/etc/guix/channels.scm` | Where `guix pull` gets updates; written by the system |
+| `~/.config/guix/guix-home-config.scm` | Guix Home: programs, settings and services of one user |
+
+### The system
+
+Edit `/etc/config.scm`, whose comments list the possible settings, and apply it:
+
+```bash
+sudo guix system reconfigure /etc/config.scm
+```
+
+A new system uses the Guix it was installed with, so this needs no `guix pull`. If
+something does not work, choose an older version in the boot menu, or run
+`sudo guix system roll-back`.
+
+### Your programs and settings
+
+Every new user has a Guix Home configuration. Edit and apply it, without `sudo`:
+
+```bash
+guix home reconfigure ~/.config/guix/guix-home-config.scm
+```
+
+Until then, the system sets up only the sound server and `~/.xinitrc` for the user.
+
+Files that Guix Home creates are read-only. For settings that you change often, use
+`symlink-to`, as shown in the file, or leave them out.
+
+### Updating
+
+```bash
+guix pull
+sudo guix system reconfigure /etc/config.scm
+guix home reconfigure ~/.config/guix/guix-home-config.scm
+```
+
+This gets the versions of Guix and the other channels that Praxis was tested with.
+The first pull downloads the history of Guix. If the server drops the connection
+with an error such as 504, run it again later; the system keeps working.
+
+To use other versions, give channels with a `commit` in
+`~/.config/guix/channels.scm`; those take precedence.
+
+With the Cleanup feature, versions of the system and of programs that are older than
+a month are deleted every week. To do it now, run `sudo praxis clean`.
+
+### Backups
+
+`sudo praxis backup-setup PARTITION` prepares a partition of an external disk, which
+**erases it**, and asks for a password. While that disk is connected, the system
+then backs up `/home`, `/etc/config.scm` and the ZFS key once a day, encrypted with
+[restic](https://restic.net). It keeps 7 daily, 4 weekly and 12 monthly backups.
+
+```bash
+sudo praxis backup              # make one now
+sudo praxis backups             # list them
+sudo praxis restore DIRECTORY   # copy the latest to a new directory
+```
+
+On a newly installed system, `backup-setup` with the same partition and password
+connects to the backups that are there, without erasing them. `/storage` is not
+included.
+
+### From an existing Guix System
+
+Save this as `~/.config/guix/channels.scm`, and run `guix pull`:
+
+```scheme
+(list (channel
+        (name 'praxis)
+        (url "https://github.com/imasou/system-config")
+        (branch "main")))
+```
+
+Then write `/etc/config.scm` after [examples/config.scm](examples/config.scm). To
+take over the settings of an earlier version of this project, which kept them in
+`/etc/system-config`, run:
+
+```bash
+cd /etc/system-config
+{ echo "(use-modules (gnu) (praxis system))"
+  echo "(praxis-system '"; cat settings.scm; echo "'"; cat disks.scm; echo ")"
+} | sudo tee /etc/config.scm
+```
+
+After reconfiguring and a restart, `/etc/system-config` and
+`~/.config/guix/channels.scm` are no longer needed. Copy
+`/etc/skel/.config/guix/guix-home-config.scm` to `~/.config/guix` to start with
+Guix Home.
 
 ## Disk layout
 
@@ -52,8 +133,9 @@ machine. If a pool is missing, the system still boots, without its files.
 
 With strong encryption, the passphrase uses Argon2id instead of PBKDF2, which
 makes each guess need 512 MiB of memory. ZFS only has PBKDF2, so its pools get a
-random key in `/etc/zfs/key` instead. **Copy that file to a safe place:** without
-it or the system disk, nobody can open the pools.
+random key in `/etc/zfs/key` instead. **Copy that file to a safe place,**
+which the installer offers and `sudo praxis save-key` does later: without it or the
+system disk, nobody can open the pools.
 
 Besides official Guix, there are two channels.
 [nonguix](https://gitlab.com/nonguix/nonguix) has the NVIDIA driver, Steam, the
@@ -61,12 +143,13 @@ other kernels and firmware. [guix-channel](https://github.com/imasou/guix-channe
 has packages that are built on your computer: the default window manager,
 [glasses](https://github.com/imasou/glasses), its compositor,
 [stream](https://github.com/imasou/stream), and the CachyOS and hardened kernels.
-`guix pull` checks the signatures of Guix and nonguix. The other channel has none,
-so it warns about that; the pinned commit fixes its content.
+`guix pull` checks the signatures of Guix and nonguix. Praxis and guix-channel have
+none, so it warns about them. Praxis fixes the content of guix-channel with a
+commit.
 
 ## Kernels
 
-Set `kernel` in `settings.scm` to one of these:
+Set `kernel` in `/etc/config.scm` to one of these:
 
 | Kernel | Description |
 |--------|-------------|
@@ -85,45 +168,52 @@ own sandbox, such as Chromium and Flatpak, need them, and so does
 `guix shell --container`. The `gaming` feature allows them for all users, because
 Steam needs them.
 
-## Usage
+## Installing
 
-New install: get the live ISO, boot it, and follow the menu. See
-[INSTALL.md](INSTALL.md).
+Get the live ISO, boot it, and follow the menu. See [INSTALL.md](INSTALL.md).
 
-Existing system, from `/etc/system-config`:
+## In this repository
+
+| File | Purpose |
+|------|---------|
+| `.guix-channel` | Makes this a channel, and pins the channels it builds on |
+| `modules/praxis/` | The system and the home environment |
+| `examples/` | Example of `/etc/config.scm` |
+| `install.sh`, `installer/` | Installer, started by the live ISO |
+| `live.scm` | Live ISO with the installer and all channels built in |
+| `netboot.scm`, `netboot/` | Small ISO that loads the live ISO over the network |
+| `offline.scm`, `offline/` | Live ISO that installs without a network |
+| `channels.scm` | The pinned channels, to work on this repository |
+| `tests/` | Checks of the installer, including installs in virtual machines |
+| `.github/` | Workflow that builds and tests on GitHub Actions |
+
+To build a system from a copy of the repository instead of the channel:
 
 ```bash
-sudo guix system reconfigure configuration.scm
+guix pull -C channels.scm
+guix system build -L modules examples/config.scm
 ```
 
-This also applies `home.scm` to every user. A new system uses the Guix it was installed with, so this needs no `guix pull`.
-On another Guix machine, run `guix pull -C channels.scm` first, and copy the
-files in `examples/` to this directory and edit them.
+The desktops are listed in `modules/praxis/system.scm`. To add a window manager, add
+its packages there, itself in `installer/menu.scm`, and its start command in
+`modules/praxis/home.scm`.
 
-The desktops are listed in `configuration.scm`; to add a window manager, add its
-packages there and in `installer/menu.scm`, and its start command in `home.scm`.
-
-### Updating
-
-`channels.scm` pins each channel to a commit, so every build uses the same
-package versions. To update, replace each `commit` with the latest one of its
-branch, then pull and reconfigure as above:
+Every Monday, a workflow raises the pinned channels to commits a few days old, tests
+them with installs in virtual machines, and opens a pull request. To do this by hand,
+run `.github/update-channels.py`, or replace each `commit` in `.guix-channel` with the
+latest one of its branch, but not those in an `introduction`:
 
 ```bash
 git ls-remote https://git.guix.gnu.org/guix.git master
 git ls-remote https://gitlab.com/nonguix/nonguix master
-guix pull -C channels.scm
 ```
-
-The first pull downloads the history of Guix. If the server drops the connection
-with an error such as 504, run it again later; the system keeps working.
 
 ## Automated builds
 
 GitHub Actions builds the system, the home environment and the live ISO on
 pushes to `main` and on pull requests, with the settings in `examples/`. The
 live ISO is skipped unless `live.scm`, `netboot.scm`, `netboot/`,
-`installer/data.scm`, `channels.scm` or `.github/` changed; start the workflow by
+`installer/data.scm`, `.guix-channel` or `.github/` changed; start the workflow by
 hand to build it anyway. The summary on the page of each run shows the results,
 downloads and versions.
 
@@ -146,22 +236,8 @@ installs with the offline ISO and no network; and starts the netboot ISO.
 - Guix does not offer a prebuilt ZFS kernel module, for license reasons, so
   installing and updating build it locally.
 - Long-term support kernels are the safest choice: ZFS and the NVIDIA driver do
-  not support new kernels right away. Before updating to a newer kernel, check
-  that `guix system build configuration.scm` works.
+  not support new kernels right away. If a build fails, the system stays as it is.
 - GRUB reads the passphrase with the US keyboard layout. Use a long passphrase.
-
-## To do
-
-Before the first real install:
-
-- [x] Build the system: `guix system build configuration.scm`
-- [x] Build the home environment: `guix home build home.scm`
-- [x] Build the ISO: `guix system image -t iso9660 live.scm`
-- [x] Run `install.sh` from the ISO in a UEFI virtual machine
-- [x] Confirm that the installed system asks for the passphrase once, mounts
-      `/home` and `/storage`, and boots
-- [ ] On real hardware, confirm that the desktop works with the NVIDIA driver, and
-      that Steam and Wi-Fi work
 
 ## License
 

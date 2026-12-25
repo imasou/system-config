@@ -31,9 +31,8 @@
   #:export (system-derivations
             offline-closure))
 
-(define (call-with-system files settings disks profile proc)
-  "Call PROC with the system of configuration.scm, one of the FILES of this
-repository, with SETTINGS and DISKS, as if Guix ran from PROFILE."
+(define (call-with-system settings disks profile proc)
+  "Call PROC with the system for SETTINGS and DISKS, as if Guix ran from PROFILE."
   ;; The installed system links to the Guix that built it: the one on the ISO,
   ;; not the one running now.
   (define module (resolve-module '(guix describe)))
@@ -41,19 +40,14 @@ repository, with SETTINGS and DISKS, as if Guix ran from PROFILE."
 
   (call-with-temporary-directory
    (lambda (directory)
-     (define (write-file name value)
-       (call-with-output-file (string-append directory "/" name)
-         (lambda (port)
-           (set-port-encoding! port "UTF-8")
-           (write value port))))
      (define configuration
-       (string-append directory "/configuration.scm"))
+       (string-append directory "/config.scm"))
 
-     (for-each (lambda (file)
-                 (copy-file file (string-append directory "/" (basename file))))
-               files)
-     (write-file "settings.scm" settings)
-     (write-file "disks.scm" disks)
+     (call-with-output-file configuration
+       (lambda (port)
+         (set-port-encoding! port "UTF-8")
+         (write '(use-modules (praxis system)) port)
+         (write `(praxis-system ',settings ',disks) port)))
      (dynamic-wind
        (lambda () (module-set! module 'current-profile (const profile)))
        (lambda ()
@@ -171,19 +165,18 @@ of `references/cached', as far as the servers know them."
          cache
          (substitutable-path-info store unknown))))
 
-(define (sample-roots store files sample)
+(define (sample-roots store sample)
   (match sample
     ((settings disks profile)
-     (call-with-system files settings disks profile
+     (call-with-system settings disks profile
                        (lambda (os)
                          (fetch-references! store
                                             (parameterize ((%graft? #f))
                                               (system-derivations store os)))
                          (system-derivations store os))))))
 
-(define (offline-closure store files samples)
-  "Return three values for the systems that FILES describe with SAMPLES, a list of
-pairs of (SETTINGS DISKS PROFILE): the list of derivation/output pairs to put on
+(define (offline-closure store samples)
+  "Return three values for the systems that SAMPLES describe, a list of pairs of (SETTINGS DISKS PROFILE): the list of derivation/output pairs to put on
 the ISO; the list of those that the user must provide; and an alist of store
 items and their references, which Guix looks up to graft packages."
   ;; Derivations that the two systems of any pair have in common, by file name.
@@ -193,8 +186,8 @@ items and their references, which Guix looks up to graft packages."
     (append-map
      (match-lambda
        ((first second)
-        (let* ((first-roots (sample-roots store files first))
-               (second-roots (sample-roots store files second))
+        (let* ((first-roots (sample-roots store first))
+               (second-roots (sample-roots store second))
                (second-closure (closure second-roots)))
           (hash-for-each (lambda (file drv)
                            (when (hash-ref second-closure file)

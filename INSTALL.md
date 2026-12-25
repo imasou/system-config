@@ -16,8 +16,8 @@ download servers, and you have typed `erase`.
    finished run. Or build it on a Guix machine:
    ```bash
    guix pull -C channels.scm
-   guix system image -t iso9660 live.scm        # or offline.scm
-   guix build -f netboot.scm
+   guix system image -t iso9660 -L modules live.scm        # or offline.scm
+   guix build -L modules -f netboot.scm
    ```
    Unzip the download, find the USB stick with `lsblk -o NAME,SIZE,MODEL`, and
    write the ISO to it. **This wipes the stick.**
@@ -26,7 +26,7 @@ download servers, and you have typed `erase`.
    ```
 2. **Boot it in UEFI mode**, with Secure Boot turned off. The installer appears
    on the first console. To start it again, run
-   `/etc/system-config/install.sh`; Ctrl+Alt+F3 opens another shell.
+   `/etc/praxis/install.sh`; Ctrl+Alt+F3 opens another shell.
 3. **Fill in the menu**, in any order:
 
    | Entry | Notes |
@@ -40,11 +40,11 @@ download servers, and you have typed `erase`.
    | Users | One or more, with passwords. Administrators can use `sudo` |
    | Root password | Off by default, because administrators do not need it |
    | Desktop | The [glasses](https://github.com/imasou/glasses) window manager by default; or another one, a desktop environment, or none |
-   | Login screen | With `none`, log in as text and start the desktop by hand |
+   | Login screen | GDM, SDDM, LightDM or tuigreet, which runs in text mode. With `none`, log in as text and start the desktop by hand |
    | Kernel | Long-term support, newest, an older one, only free software, tuned for speed (CachyOS), or [hardened](README.md#kernels). The last two are compiled on your computer, which takes hours, and are not on the offline ISO |
    | Graphics | Chosen from your hardware; change it if you like |
    | Audio | PipeWire, PulseAudio or none |
-   | Features | Gaming programs, fonts, firewall, compressed swap, Bluetooth, printing and so on |
+   | Features | Gaming programs, fonts, firewall, compressed swap, Bluetooth, printing, cleaning up old versions and so on |
    | Packages | Search all packages of Guix and nonguix, and add some |
    | Time zone, Language | Of the new system |
    | Answers | Saves your answers to a USB stick, or loads them |
@@ -55,10 +55,9 @@ download servers, and you have typed `erase`.
    login screen, start an X11 desktop with `startx`, and a Wayland one by its
    name, for example `sway`.
 
-The configuration is in `/etc/system-config`, with your answers in
-`settings.scm`. To change the desktop, the features or the packages, edit that
-file and run
-`sudo guix system reconfigure /etc/system-config/configuration.scm`.
+Your answers are in `/etc/config.scm`, and your own programs and settings belong in
+`~/.config/guix/guix-home-config.scm`. See
+[On an installed system](README.md#on-an-installed-system) for how to change them.
 
 ## Without a network
 
@@ -72,7 +71,7 @@ choose Install. If the file is missing or damaged, the installer says so before 
 changes a disk.
 
 To add Steam or other packages later, connect the new system to a network, edit
-`settings.scm` and reconfigure.
+`/etc/config.scm` and reconfigure.
 
 ## With the netboot ISO
 
@@ -109,7 +108,7 @@ power cut, boot the same ISO again. The installer offers to continue, and keeps
 the finished downloads. You can also start this by hand:
 
 ```bash
-/etc/system-config/install.sh --resume
+/etc/praxis/install.sh --resume
 ```
 
 ## Without questions
@@ -129,7 +128,7 @@ See the [disk layout](README.md#disk-layout) for what the installer creates.
 ## Adding a disk later
 
 Create an encrypted pool on it with the same key. The system imports and mounts
-every pool at boot, so `configuration.scm` needs no change. With strong
+every pool at boot, so `/etc/config.scm` needs no change. With strong
 encryption, use `keyformat=raw` and `/etc/zfs/key` instead:
 
 ```bash

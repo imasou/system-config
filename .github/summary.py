@@ -3,7 +3,7 @@
 """Print a Markdown summary of the current workflow run.
 
 Reads the jobs and artifacts of the run with `gh', the channel commits from
-channels.scm, and from the environment (all optional) VERSIONS, a JSON object
+.guix-channel, and from the environment (all optional) VERSIONS, a JSON object
 of package versions; LIVE_SHA256 and OFFLINE_SHA256, JSON objects of checksums by
 file name; and PROVIDED, the checksum and address of the file that the offline
 ISO needs from the user.
@@ -81,8 +81,11 @@ def downloads(artifacts):
 def versions():
     rows = [[name, f"`{version}`"] for name, version
             in json.loads(os.environ.get("VERSIONS") or "{}").items()]
-    with open("channels.scm", encoding="utf-8") as file:
-        guix, nonguix = re.findall(r'\(commit "([0-9a-f]{40})"\)', file.read())[:2]
+    with open(".guix-channel", encoding="utf-8") as file:
+        commits = dict(re.findall(
+            r'\(name (\S+)\)[^()]*(?:\([^()]*\)\s*){2}\(commit "([0-9a-f]{40})"\)',
+            file.read()))
+    guix, nonguix = commits["guix"], commits["nonguix"]
     return rows + [
         ["Guix", f"[`{guix[:7]}`](https://codeberg.org/guix/guix/commit/{guix})"],
         ["nonguix", f"[`{nonguix[:7]}`]"

@@ -4,7 +4,7 @@
 ;;; so that it needs no network.  See offline/closure.scm for how.  Computing it
 ;;; downloads or builds the whole system.  Build it like live.scm, with:
 ;;;
-;;;   guix system image -t iso9660 offline.scm
+;;;   guix system image -t iso9660 -L modules offline.scm
 
 (use-modules (gnu)
              (guix base16)
@@ -150,8 +150,7 @@
 
 (define-values (%items %provided %references)
   (with-store store
-    (offline-closure store (map repository-file '("configuration.scm" "home.scm"))
-                     %samples)))
+    (offline-closure store %samples)))
 
 ;; Files that the user must provide, as lines of "SHA256 URL".
 (define %provided-list
@@ -182,9 +181,9 @@
                                %items))
           ;; Its presence tells the installer that this is the offline ISO.
           (simple-service 'offline-data etc-service-type
-                          `(("system-config-offline"
+                          `(("praxis-offline"
                              ,(file-union
-                               "system-config-offline"
+                               "praxis-offline"
                                `(("references"
                                   ,(plain-file "references"
                                                (object->string %references)))
