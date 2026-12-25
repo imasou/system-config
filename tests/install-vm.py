@@ -294,7 +294,7 @@ def install_beside(*arguments):
     """Not encrypted, on Btrfs, next to another system on the same disk."""
     scenario = Scenario(*arguments, ("80G",))
     live = scenario.boot_live("live")
-    live.run("parted -s /dev/vda -- mklabel gpt mkpart ESP fat32 1MiB 513MiB "
+    live.run("mkdir -p /media; parted -s /dev/vda -- mklabel gpt mkpart ESP fat32 1MiB 513MiB "
              "set 1 esp on mkpart other 513MiB 5GiB mkpart new 5GiB 100% && "
              "sleep 3 && mkfs.fat -F 32 /dev/vda1 && mkfs.ext4 -q /dev/vda2")
     for number in 1, 2:
