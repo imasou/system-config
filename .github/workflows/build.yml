@@ -7,9 +7,11 @@ name: Build
 on:
   push:
     branches: [main]
-    paths: ['**.scm', .guix-channel, install.sh, 'tests/**', '.github/**']
+    paths: ['**.scm', .guix-channel, install.sh, 'tests/**', '.github/**',
+            '!zfs-root/**', '!.github/workflows/zfs-root.yml']
   pull_request:
-    paths: ['**.scm', .guix-channel, install.sh, 'tests/**', '.github/**']
+    paths: ['**.scm', .guix-channel, install.sh, 'tests/**', '.github/**',
+            '!zfs-root/**', '!.github/workflows/zfs-root.yml']
   workflow_dispatch:
     inputs:
       save-iso:
