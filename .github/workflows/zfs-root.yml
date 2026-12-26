@@ -6,7 +6,9 @@ name: ZFS root
 
 on:
   pull_request:
-    paths: ['zfs-root/**', channels.scm, .guix-channel, .github/workflows/zfs-root.yml]
+    paths: ['zfs-root/**', modules/praxis/zfs-root.scm,
+            modules/gnu/bootloader/boot-partition.scm, channels.scm, .guix-channel,
+            .github/workflows/zfs-root.yml]
   workflow_dispatch:
 
 permissions:
@@ -28,7 +30,7 @@ jobs:
           sudo apt-get install -qy --no-install-recommends \
             dosfstools gdisk ovmf qemu-system-x86 zfsutils-linux
           sudo modprobe zfs
-          zfs version
+          sudo zfs version
       - name: Install Guix
         run: .github/setup-guix.sh
       - name: Restore the pulled Guix
@@ -56,7 +58,7 @@ jobs:
           readlink -f pulled > guix-profile
       - name: Build the system
         run: |
-          "$(cat guix-profile)/bin/guix" system build -L zfs-root \
+          "$(cat guix-profile)/bin/guix" system build -L modules \
             zfs-root/example.scm --verbosity=1
       - name: Test it in virtual machines
         run: |
