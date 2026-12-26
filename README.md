@@ -1,6 +1,6 @@
 # Praxis
 
-[![Build](https://github.com/imasou/system-config/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/imasou/system-config/actions/workflows/build.yml)
+[![Build](https://github.com/imasou/praxis/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/imasou/praxis/actions/workflows/build.yml)
 
 A desktop system built on GNU Guix, with a guided installer.
 
@@ -93,7 +93,7 @@ Save this as `~/.config/guix/channels.scm`, and run `guix pull`:
 ```scheme
 (list (channel
         (name 'praxis)
-        (url "https://github.com/imasou/system-config")
+        (url "https://github.com/imasou/praxis")
         (branch "main")))
 ```
 

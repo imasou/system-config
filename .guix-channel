@@ -3,7 +3,7 @@
 ;; `guix pull' on every system that uses this channel.
 (channel
  (version 0)
- (url "https://github.com/imasou/system-config")
+ (url "https://github.com/imasou/praxis")
  (directory "modules")
  (dependencies
   (channel
