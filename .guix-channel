@@ -31,4 +31,4 @@
    (name imasou)
    (url "https://github.com/imasou/guix-channel")
    (branch "main")
-   (commit "cd8f90443fb182e1c19be983921b69577ac4b06f"))))
+   (commit "54dde8f36fbcdb778e18d9fe9cb71dcec62f6b12"))))
