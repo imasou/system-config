@@ -7,10 +7,10 @@ name: Build
 on:
   push:
     branches: [main]
-    paths: ['**.scm', install.sh, 'tests/**', '.github/**',
+    paths: ['**.scm', .guix-channel, install.sh, 'tests/**', '.github/**',
             '!zfs-root/**', '!.github/workflows/zfs-root.yml']
   pull_request:
-    paths: ['**.scm', install.sh, 'tests/**', '.github/**',
+    paths: ['**.scm', .guix-channel, install.sh, 'tests/**', '.github/**',
             '!zfs-root/**', '!.github/workflows/zfs-root.yml']
   workflow_dispatch:
     inputs:
@@ -35,7 +35,7 @@ concurrency:
 
 jobs:
   # Pull the channels once and hand the resulting Guix to the build jobs.
-  # Cached until the pinned commits in channels.scm change.
+  # Cached until the pinned commits in .guix-channel change.
   channels:
     runs-on: ubuntu-24.04
     outputs:
@@ -64,29 +64,29 @@ jobs:
           type=uncompressed-iso9660
           [[ $EVENT != workflow_dispatch ]] || type=iso9660
           builds='[
-            {"name": "system", "command": "system build configuration.scm"},
-            {"name": "home", "command": "home build home.scm"},
-            {"name": "live ISO", "command": "system image -t TYPE --root=result live.scm"}
+            {"name": "system", "command": "system build -L modules examples/config.scm"},
+            {"name": "home", "command": "home build -L modules tests/home.scm"},
+            {"name": "live ISO", "command": "system image -t TYPE --root=result -L modules live.scm"}
           ]'
           builds=${builds/TYPE/$type}
           if [[ $EVENT == workflow_dispatch ]]; then
             # Compressing the offline ISO takes over an hour.
             [[ $SAVE == true ]] || type=uncompressed-iso9660
             builds=$(jq --arg type "$type" '. + [{"name": "offline ISO", "command":
-              "system image -t \($type) --root=result offline.scm"}]' <<< "$builds")
+              "system image -t \($type) --root=result -L modules offline.scm"}]' <<< "$builds")
           fi
           # The live ISO is the slowest build: skip it if nothing it is built
           # from has changed.
           if [[ -n $base ]] &&
              git diff --quiet "$base" HEAD -- live.scm netboot.scm netboot \
-               installer/data.scm channels.scm .github; then
+               installer/data.scm .guix-channel .github; then
             builds=$(jq 'map(select(.name != "live ISO"))' <<< "$builds")
           fi
           echo "builds=$(jq -c . <<< "$builds")" | tee -a "$GITHUB_OUTPUT"
       - name: Name the cache
         id: key
         env:
-          KEY: guix-v5-${{ hashFiles('channels.scm', '.github/fetch-channels.scm') }}
+          KEY: guix-v5-${{ hashFiles('.guix-channel', 'channels.scm', '.github/fetch-channels.scm') }}
         run: echo "key=$KEY" >> "$GITHUB_OUTPUT"
       - name: Look for a cached Guix
         id: cache
@@ -160,13 +160,11 @@ jobs:
       - name: Check the installer
         if: matrix.name == 'system'
         run: |
-          "$(guix build shellcheck)/bin/shellcheck" install.sh netboot/*.sh tests/*.sh
+          "$(guix build shellcheck)/bin/shellcheck" install.sh modules/praxis/*.sh netboot/*.sh \
+            tests/*.sh
           INSTALLER_DATA=$(guix build -f installer/data.scm)
           export INSTALLER_DATA
           guix repl -- tests/menu.scm
-      - name: Fill in example settings
-        if: ${{ !endsWith(matrix.name, 'ISO') }}    # they ship without them
-        run: cp examples/settings.scm examples/disks.scm .
       - name: Build
         # Guix's builder of the manual database sometimes crashes: try again if a
         # builder was ended by a signal, but not if it reported an error.
@@ -189,7 +187,7 @@ jobs:
           # Only a release has an address that works without signing in.
           NETBOOT_URL: ${{ inputs.release && format('{0}/{1}/releases/download/iso-{2}/live.iso',
             github.server_url, github.repository, github.run_number) || '' }}
-        run: guix build -f netboot.scm --root=netboot-result --verbosity=1
+        run: guix build -L modules -f netboot.scm --root=netboot-result --verbosity=1
       - name: Check that the ISO may be shared
         if: endsWith(matrix.name, 'ISO')
         run: |

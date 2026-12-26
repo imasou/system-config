@@ -1,0 +1,65 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Every week, raise the pinned channels, test the result with installs in virtual
+# machines, and open a pull request.  Systems get the new versions once it is
+# merged.  Opening it needs "Allow GitHub Actions to create and approve pull
+# requests" in the settings of the repository, under Actions > General.
+name: Update
+
+on:
+  schedule:
+    - cron: '23 3 * * 1'
+  workflow_dispatch:
+
+permissions:
+  actions: write                        # start the build
+  contents: write                       # push the branch
+  pull-requests: write
+
+concurrency: update
+
+jobs:
+  update:
+    runs-on: ubuntu-24.04
+    env:
+      BRANCH: automatic-update
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - name: Raise the pinned commits
+        run: |
+          set -o pipefail
+          .github/update-channels.py | tee "$RUNNER_TEMP/changes" "$GITHUB_STEP_SUMMARY"
+      - name: Push them and start the tests
+        run: |
+          set -euo pipefail
+          if git diff --quiet; then echo "Nothing is newer."; exit; fi
+          # The same commits as in the open pull request need no second test.
+          if git fetch --quiet --depth=1 origin "$BRANCH" &&
+             git diff --quiet FETCH_HEAD; then
+            echo "The open pull request has these already."; exit
+          fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git switch --quiet --create "$BRANCH"
+          git commit --quiet --all --message 'Update the pinned channels'
+          git push --quiet --force origin "$BRANCH"
+          gh workflow run build.yml --ref "$BRANCH" -f install-test=true
+      - name: Open a pull request
+        run: |
+          set -euo pipefail
+          [[ -n $(git log --oneline "origin/$GITHUB_REF_NAME..HEAD") ]] || exit 0
+          {
+            echo "Raises the pinned channels:"
+            echo
+            cat "$RUNNER_TEMP/changes"
+            echo
+            echo "The checks below include installs in virtual machines, which take"
+            echo "about two hours. Merge when they have passed."
+          } > "$RUNNER_TEMP/body"
+          if [[ $(gh pr list --head "$BRANCH" --json number --jq length) != 0 ]]; then
+            gh pr edit "$BRANCH" --body-file "$RUNNER_TEMP/body"
+          else
+            gh pr create --head "$BRANCH" --title 'Update the pinned channels' \
+              --body-file "$RUNNER_TEMP/body"
+          fi

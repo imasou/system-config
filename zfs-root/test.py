@@ -145,7 +145,23 @@ class Machine:
 
     def stop(self):
         self.send("reboot")
-        self.process.wait(120)
+        # Keep reading: a full console would stop the machine, and the output
+        # shows what it waits for if it does not end.
+        deadline = time.time() + 300
+        while self.process.poll() is None and time.time() < deadline:
+            try:
+                chunk = self.serial.recv(65536)
+            except TimeoutError:
+                continue
+            if not chunk:
+                time.sleep(0.2)
+            self.log.write(chunk)
+            self.log.flush()
+            self.data += chunk
+        if self.process.poll() is None:
+            raise RuntimeError("the machine did not restart; the end of the output:\n"
+                               + self.data[-3000:].decode(errors="replace"))
+        self.data = b""
 
     def kill(self):
         self.process.kill()
