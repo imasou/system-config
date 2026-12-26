@@ -2,7 +2,9 @@
 ;;;
 ;;; A small system with its root on ZFS.  The test starts it in a virtual machine.
 
-(use-modules (gnu) (zfs-root))
+(use-modules (gnu)
+             (gnu bootloader grub)
+             (praxis zfs-root))
 
 (zfs-root-operating-system
  (operating-system

@@ -17,6 +17,7 @@ import sys
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+MODULES = os.path.join(os.path.dirname(HERE), "modules")
 PASSPHRASE = "correct horse"
 PROMPT = rb"root@zfs-root [^#\n]*# "
 
@@ -187,7 +188,7 @@ def main():
 
     disk.create()
     os.makedirs(f"{root}/boot/guix/deleted-system")
-    run("guix", "system", "init", "-L", HERE, f"{HERE}/example.scm", root)
+    run("guix", "system", "init", "-L", MODULES, f"{HERE}/example.scm", root)
     run("find", f"{root}/boot", "-size", "+0", "-not", "-path", "*/x86_64-efi/*")
     check(not os.path.exists(f"{root}/boot/guix/deleted-system"),
           "the installer deleted the files of a system that is gone")

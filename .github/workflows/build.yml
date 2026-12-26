@@ -8,10 +8,14 @@ on:
   push:
     branches: [main]
     paths: ['**.scm', .guix-channel, install.sh, 'tests/**', '.github/**',
-            '!zfs-root/**', '!.github/workflows/zfs-root.yml']
+            '!zfs-root/**', '!.github/workflows/zfs-root.yml',
+            '!modules/praxis/zfs-root.scm',
+            '!modules/gnu/bootloader/boot-partition.scm']
   pull_request:
     paths: ['**.scm', .guix-channel, install.sh, 'tests/**', '.github/**',
-            '!zfs-root/**', '!.github/workflows/zfs-root.yml']
+            '!zfs-root/**', '!.github/workflows/zfs-root.yml',
+            '!modules/praxis/zfs-root.scm',
+            '!modules/gnu/bootloader/boot-partition.scm']
   workflow_dispatch:
     inputs:
       save-iso:

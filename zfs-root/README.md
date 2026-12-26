@@ -15,8 +15,11 @@ ZFS for the other data. Do not use it on a computer whose data you need.
 - **Other datasets:** those with a mount point, such as `/home`, are mounted before
   the home directories are created.
 
-`zfs-root.scm` has the code. `zfs-root-operating-system` applies it to an existing
-`operating-system`, as in `example.scm`.
+The code is part of the Praxis channel: `zfs-root-operating-system` in
+[`(praxis zfs-root)`](../modules/praxis/zfs-root.scm) applies it to an existing
+`operating-system`, as in `example.scm`, and
+[`(gnu bootloader boot-partition)`](../modules/gnu/bootloader/boot-partition.scm)
+is the GRUB wrapper, which does not depend on ZFS.
 
 ## Installing
 
@@ -28,15 +31,15 @@ ZFS modules cannot be shared freely. `test.py` has the exact commands. In short:
    `mountpoint=none`, a root dataset with `mountpoint=legacy`, and any others with
    their mount point.
 3. Mount them below `/mnt`, and run
-   `guix system init -L zfs-root zfs-root/example.scm /mnt`.
+   `guix system init -L modules zfs-root/example.scm /mnt`.
 4. Unmount everything and export the pool.
 
 ## Limits
 
 - UEFI only, and the kernel and initrd on `/boot` are not encrypted.
-- `guix system roll-back`, `switch-generation` and `delete-generations` do not find
-  this bootloader, because it is not in a channel. Choose an older system in the
-  menu of GRUB instead. Run `guix system reconfigure` after deleting generations.
+- `guix system roll-back`, `switch-generation` and `delete-generations` only work
+  with a `guix` that has the Praxis channel. They write a new menu but copy
+  nothing, so copies of deleted systems stay until the next `reconfigure`.
 - No hibernation: resuming could damage the pool.
 - If another computer used the pool last and did not export it, the start stops.
   Add `zfs.force` to the kernel arguments in GRUB once, after making sure that the
@@ -46,5 +49,5 @@ ZFS modules cannot be shared freely. `test.py` has the exact commands. In short:
 
 `test.py` installs `example.scm` on a disk image and starts it in a virtual machine.
 It checks a wrong passphrase, restarts, an interrupted update, and a pool that
-another computer used. GitHub runs it for each pull request that changes this
-directory.
+another computer used. GitHub runs it for each pull request that changes these
+files.
