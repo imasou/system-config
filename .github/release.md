@@ -1,4 +1,4 @@
-Installers for Guix System with this configuration. See [INSTALL.md](https://github.com/imasou/system-config/blob/@COMMIT@/INSTALL.md).
+Installers for Guix System with this configuration. See [INSTALL.md](https://github.com/imasou/praxis/blob/@COMMIT@/INSTALL.md).
 
 | File | Use it for |
 |------|------------|
@@ -14,4 +14,4 @@ To install the NVIDIA driver from the offline ISO, also copy [this file from NVI
 
 The ISOs consist of free software and of firmware whose makers allow sharing it. `firmware-licences.tar.gz` has the licences of the firmware. The ISOs contain neither the ZFS kernel module nor any part of the NVIDIA driver or Steam.
 
-They are built from [this commit](https://github.com/imasou/system-config/tree/@COMMIT@), whose `.guix-channel` pins the exact package definitions. `guix build --sources=transitive PACKAGE`, run with those channels, gets the source code of any package on them.
+They are built from [this commit](https://github.com/imasou/praxis/tree/@COMMIT@), whose `.guix-channel` pins the exact package definitions. `guix build --sources=transitive PACKAGE`, run with those channels, gets the source code of any package on them.

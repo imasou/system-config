@@ -9,5 +9,5 @@
 (define %praxis-channel
   (channel
     (name 'praxis)
-    (url "https://github.com/imasou/system-config")
+    (url "https://github.com/imasou/praxis")
     (branch "main")))

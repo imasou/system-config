@@ -28,7 +28,7 @@ FINISHED=guix-root
 REPO=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)  # /etc links to the store
 SERVERS="https://bordeaux.guix.gnu.org https://ci.guix.gnu.org"
 NONGUIX_SERVER=https://substitutes.nonguix.org
-URL=https://github.com/imasou/system-config
+URL=https://github.com/imasou/praxis
 OFFLINE=/etc/praxis-offline              # only on the offline ISO
 
 die() { echo "error: $*" >&2; exit 1; }

@@ -187,7 +187,7 @@ done >&2
                           #$(file-append bash-minimal "/bin/bash")
                           #$source)))
               (chmod program #o755))))))
-    (home-page "https://github.com/imasou/system-config")
+    (home-page "https://github.com/imasou/praxis")
     (synopsis "Look after a Praxis system")
     (description "This command backs up @file{/home} to an external disk, saves
 the key of the ZFS pools, and deletes old versions of the system.")
